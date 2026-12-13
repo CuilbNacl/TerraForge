@@ -1,4 +1,8 @@
-# 明日方舟周边生成器（精简版 v1.4 · 600 DPI）
+<p align="center">
+  <strong>简体中文</strong> | <a href="README_EN.md">English</a>
+</p>
+
+# 明日方舟周边生成器（精简版 v1.5 · 600 DPI）
 
 一款面向《明日方舟》同人 / 自印玩家的 **600 DPI 印刷级周边生成工具**。纯前端本地浏览器运算，支持**在线免下载直接使用**与**离线压缩包本地运行**，内置多款周边模板、钢笔抠图工作台、3D 亚克力实时预览与 6 层印刷用 PSD 一键导出。
 
@@ -9,7 +13,7 @@
 ## 在线体验与离线下载
 
 - **在线网页版（GitHub Pages）**：👉 **[点击这里直接在线使用](https://cuilbnacl.github.io/arknights-merch-generator/)**（所有图片均在本地浏览器内处理，不上传服务器）。
-- **离线本地版（Releases）**：前往 **[Releases 页面](https://github.com/CuilbNacl/arknights-merch-generator/releases)** 下载 `明日方舟周边生成器-精简版v1.4.zip`，解压后双击 `启动生成器.bat` 即可离线运行。
+- **离线本地版（Releases）**：前往 **[Releases 页面](https://github.com/CuilbNacl/arknights-merch-generator/releases)** 下载 `明日方舟周边生成器-精简版v1.5.zip`，解压后双击 `启动生成器.bat` 即可离线运行。
 - **独立桌面端（矢量编辑 + PSD/AI 模板制作器 + 内置生成器）**：👉 **[AKMT Vector Studio 桌面版](https://github.com/CuilbNacl/akmt-vector-studio/releases)**（Windows WebView2 独立免安装版，支持自制 `.akmt` 模板并一键试做）。
   > **提示**：离线版运行期间请保持弹出的黑色命令行窗口处于开启状态，关闭即停止本地服务；建议使用 Chrome / Edge 浏览器。
 
@@ -23,6 +27,11 @@
 - **印刷 6 层检查与高清导出**：支持逐层开关核对白墨、正反彩印与刀版线，支持一键导出宣传图 PNG 与 **600 DPI 标准分层印刷 PSD**。
 
 ---
+
+## v1.5 更新日志（2026-12-13）
+
+- **中英双语实时切换（`EN / 中`）**：顶部工具栏新增一键中英双语切换按钮，覆盖侧边栏、多模板标签、3D 预览、抠图工作台、印刷检查与底部状态栏，自动记忆语言偏好。
+- **双语文档与发布页**：新增 `README_EN.md` 英文说明与顶部中英切换入口，Releases 说明同步支持中英双语。
 
 ## v1.4 更新日志（2026-12-13）
 
