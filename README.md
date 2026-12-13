@@ -10,6 +10,7 @@
 
 - **在线网页版（GitHub Pages）**：👉 **[点击这里直接在线使用](https://cuilbnacl.github.io/arknights-merch-generator/)**（所有图片均在本地浏览器内处理，不上传服务器）。
 - **离线本地版（Releases）**：前往 **[Releases 页面](https://github.com/CuilbNacl/arknights-merch-generator/releases)** 下载 `明日方舟周边生成器-精简版v1.4.zip`，解压后双击 `启动生成器.bat` 即可离线运行。
+- **独立桌面端（矢量编辑 + PSD/AI 模板制作器 + 内置生成器）**：👉 **[AKMT Vector Studio 桌面版](https://github.com/CuilbNacl/akmt-vector-studio/releases)**（Windows WebView2 独立免安装版，支持自制 `.akmt` 模板并一键试做）。
   > **提示**：离线版运行期间请保持弹出的黑色命令行窗口处于开启状态，关闭即停止本地服务；建议使用 Chrome / Edge 浏览器。
 
 ---
