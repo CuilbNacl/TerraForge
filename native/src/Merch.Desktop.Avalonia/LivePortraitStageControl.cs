@@ -16,6 +16,9 @@ internal sealed class LivePortraitStageControl : Control
     private Bitmap? _overlayBmp;
     private Bitmap? _portraitProxyBmp;
     private IBrush? _maskBrush;
+    private Bitmap? _linkedBackground;
+    private IBrush? _linkedBackgroundMask;
+    private Rect? _linkedBackgroundRect;
 
     private bool _liveDrag;
     private bool _layered;
@@ -43,11 +46,14 @@ internal sealed class LivePortraitStageControl : Control
         InvalidateVisual();
     }
 
-    public void SetDragLayers(Bitmap? underlay, Bitmap? overlay, IBrush? maskBrush)
+    public void SetDragLayers(Bitmap? underlay, Bitmap? overlay, IBrush? maskBrush,
+        Bitmap? linkedBackground = null, IBrush? linkedBackgroundMask = null)
     {
         _underlayBmp = underlay;
         _overlayBmp = overlay;
         _maskBrush = maskBrush;
+        _linkedBackground = linkedBackground;
+        _linkedBackgroundMask = linkedBackgroundMask;
         if (_liveDrag) InvalidateVisual();
     }
 
@@ -58,7 +64,7 @@ internal sealed class LivePortraitStageControl : Control
     }
 
     public void ShowLiveDrag(int docW, int docH, double x, double y, double w, double h,
-        double angleDeg, bool flipH, bool flipV, bool layered)
+        double angleDeg, bool flipH, bool flipV, bool layered, Rect? linkedBackgroundRect = null)
     {
         if (_portraitProxyBmp is null || docW <= 0 || docH <= 0 || !double.IsFinite(x + y + w + h) || w <= 0 || h <= 0)
             return;
@@ -66,7 +72,8 @@ internal sealed class LivePortraitStageControl : Control
         bool changed = !_liveDrag || _layered != layered || _docW != docW || _docH != docH
             || Math.Abs(_portraitX - x) > 0.01 || Math.Abs(_portraitY - y) > 0.01
             || Math.Abs(_portraitW - w) > 0.01 || Math.Abs(_portraitH - h) > 0.01
-            || Math.Abs(_portraitAngleDeg - angleDeg) > 0.01 || _flipH != flipH || _flipV != flipV;
+            || Math.Abs(_portraitAngleDeg - angleDeg) > 0.01 || _flipH != flipH || _flipV != flipV
+            || _linkedBackgroundRect != linkedBackgroundRect;
 
         _liveDrag = true;
         _layered = layered && _underlayBmp is not null && _overlayBmp is not null;
@@ -79,6 +86,7 @@ internal sealed class LivePortraitStageControl : Control
         _portraitAngleDeg = angleDeg;
         _flipH = flipH;
         _flipV = flipV;
+        _linkedBackgroundRect = linkedBackgroundRect;
 
         if (changed) InvalidateVisual();
     }
@@ -105,9 +113,16 @@ internal sealed class LivePortraitStageControl : Control
             return;
         }
 
+        double sx = bw / Math.Max(1, _docW);
+        double sy = bh / Math.Max(1, _docH);
         if (_layered)
         {
-            if (_underlayBmp is { } underlay)
+            if (_linkedBackground is { } background && _linkedBackgroundMask is { } clip && _linkedBackgroundRect is { } box)
+            {
+                using (context.PushOpacityMask(clip, dest))
+                    DrawFull(context, background, new Rect(box.X * sx, box.Y * sy, box.Width * sx, box.Height * sy));
+            }
+            else if (_underlayBmp is { } underlay)
                 DrawFull(context, underlay, dest);
         }
         else if (_baseBmp is { } baseBmp)
@@ -116,8 +131,6 @@ internal sealed class LivePortraitStageControl : Control
                 DrawFull(context, baseBmp, dest);
         }
 
-        double sx = bw / Math.Max(1, _docW);
-        double sy = bh / Math.Max(1, _docH);
         double cx = (_portraitX + _portraitW * 0.5) * sx;
         double cy = (_portraitY + _portraitH * 0.5) * sy;
         double dw = _portraitW * sx;

@@ -7,6 +7,8 @@ using Merch.Core;
 
 namespace Merch.Desktop.Avalonia;
 
+internal enum StageSelection { None, FrontPortrait, BackPortrait, Logo }
+
 internal enum TransformHandle
 {
     None,
@@ -67,6 +69,9 @@ internal sealed class CanvasOverlay : Control
 
     public bool ShowRulers { get; set; }
     public bool ShowTransformBox { get; set; }
+    public bool TransformOnBackCard { get; set; }
+    public bool SupportsRotation { get; set; }
+    public Rect TransformCardRect => TransformOnBackCard ? BackCardRect : FrontCardRect;
     public int DocW { get; set; } = 1205;
     public int DocH { get; set; } = 2929;
 
@@ -114,12 +119,12 @@ internal sealed class CanvasOverlay : Control
 
     public (Point[] Corners, Point[] Midpoints, Point Center, Point RotateKnob, double ScaleX, double ScaleY) GetBoxPoints()
     {
-        double sx = FrontCardRect.Width / Math.Max(1, DocW);
-        double sy = FrontCardRect.Height / Math.Max(1, DocH);
-        double cx = FrontCardRect.X + (PortraitDocX + PortraitDocW * 0.5) * sx;
-        double cy = FrontCardRect.Y + (PortraitDocY + PortraitDocH * 0.5) * sy;
-        double hw = Math.Max(8, PortraitDocW * sx * 0.5);
-        double hh = Math.Max(8, PortraitDocH * sy * 0.5);
+        double sx = TransformCardRect.Width / Math.Max(1, DocW);
+        double sy = TransformCardRect.Height / Math.Max(1, DocH);
+        double cx = TransformCardRect.X + (PortraitDocX + PortraitDocW * 0.5) * sx;
+        double cy = TransformCardRect.Y + (PortraitDocY + PortraitDocH * 0.5) * sy;
+        double hw = PortraitDocW * sx * 0.5;
+        double hh = PortraitDocH * sy * 0.5;
         double rad = PortraitRotationDeg * Math.PI / 180.0;
         double cos = Math.Cos(rad), sin = Math.Sin(rad);
 
@@ -132,64 +137,80 @@ internal sealed class CanvasOverlay : Control
 
     public (TransformHandle Handle, GuideLine? Guide) HitTest(Point vp)
     {
-        if (ShowTransformBox && PortraitDocW > 0 && PortraitDocH > 0 && FrontCardRect.Width > 0)
+        if (ShowRulers)
         {
-            var (corners, mids, center, rotKnob, _, _) = GetBoxPoints();
-            if (Dist(vp, rotKnob) <= HitRadius + 2) return (TransformHandle.Rotate, null);
-            if (Dist(vp, corners[0]) <= HitRadius) return (TransformHandle.TopLeft, null);
-            if (Dist(vp, corners[1]) <= HitRadius) return (TransformHandle.TopRight, null);
-            if (Dist(vp, corners[2]) <= HitRadius) return (TransformHandle.BottomRight, null);
-            if (Dist(vp, corners[3]) <= HitRadius) return (TransformHandle.BottomLeft, null);
-            if (Dist(vp, mids[0]) <= HitRadius) return (TransformHandle.Top, null);
-            if (Dist(vp, mids[1]) <= HitRadius) return (TransformHandle.Right, null);
-            if (Dist(vp, mids[2]) <= HitRadius) return (TransformHandle.Bottom, null);
-            if (Dist(vp, mids[3]) <= HitRadius) return (TransformHandle.Left, null);
-
-            // Check inside rotated box
-            double rad = -PortraitRotationDeg * Math.PI / 180.0;
-            double lx = (vp.X - center.X) * Math.Cos(rad) - (vp.Y - center.Y) * Math.Sin(rad);
-            double ly = (vp.X - center.X) * Math.Sin(rad) + (vp.Y - center.Y) * Math.Cos(rad);
-            double hw = Math.Abs(corners[1].X - center.X == 0 && corners[1].Y - center.Y == 0 ? 0 : Dist(corners[0], corners[1]) * 0.5);
-            double hh = Math.Abs(Dist(corners[1], corners[2]) * 0.5);
-            if (Math.Abs(lx) <= hw && Math.Abs(ly) <= hh)
-                return (TransformHandle.Body, null);
+            var ruler = HitRuler(IsOnBack(vp) ? BackCardRect : FrontCardRect);
+            if (ruler != TransformHandle.None) return (ruler, null);
         }
 
-        if (ShowRulers && FrontCardRect.Width > 0)
+        bool body = false;
+        if (ShowTransformBox && PortraitDocW > 0 && PortraitDocH > 0 && TransformCardRect.Width > 0)
         {
-            // Existing guides hit-test first
-            foreach (var g in Guides)
+            var (corners, mids, center, rotKnob, _, _) = GetBoxPoints();
+            double distance = HitRadius;
+            TransformHandle closest = TransformHandle.None;
+            Check(corners[0], TransformHandle.TopLeft);
+            Check(corners[1], TransformHandle.TopRight);
+            Check(corners[2], TransformHandle.BottomRight);
+            Check(corners[3], TransformHandle.BottomLeft);
+            Check(mids[0], TransformHandle.Top);
+            Check(mids[1], TransformHandle.Right);
+            Check(mids[2], TransformHandle.Bottom);
+            Check(mids[3], TransformHandle.Left);
+            if (SupportsRotation) Check(rotKnob, TransformHandle.Rotate);
+            if (closest != TransformHandle.None) return (closest, null);
+
+            var relative = Matrix.CreateRotation(-PortraitRotationDeg * Math.PI / 180)
+                .Transform(new Point(vp.X - center.X, vp.Y - center.Y));
+            body = Math.Abs(relative.X) <= Dist(corners[0], corners[1]) / 2 &&
+                Math.Abs(relative.Y) <= Dist(corners[1], corners[2]) / 2;
+
+            void Check(Point handle, TransformHandle kind)
             {
-                if (g.Horizontal)
+                double candidate = Dist(vp, handle);
+                if (candidate > distance) return;
+                distance = candidate;
+                closest = kind;
+            }
+        }
+
+        if (ShowRulers)
+        {
+            bool back = IsOnBack(vp);
+            var card = back ? BackCardRect : FrontCardRect;
+            foreach (var guide in Guides)
+            {
+                if (guide.Horizontal)
                 {
-                    double gy = DocToView(0, g.DocPos).Y;
-                    if (Math.Abs(vp.Y - gy) <= 5 && vp.X >= FrontCardRect.X - RulerThickness && vp.X <= (HasBackCard ? BackCardRect.Right : FrontCardRect.Right) + 20)
-                        return (TransformHandle.GuideH, g);
+                    double y = DocToView(0, guide.DocPos, back).Y;
+                    if (Math.Abs(vp.Y - y) <= 5 && vp.X >= FrontCardRect.X - RulerThickness &&
+                        vp.X <= (HasBackCard ? BackCardRect.Right : FrontCardRect.Right) + 20)
+                        return (TransformHandle.GuideH, guide);
                 }
                 else
                 {
-                    double gx = DocToView(g.DocPos, 0).X;
-                    if (Math.Abs(vp.X - gx) <= 5 && vp.Y >= FrontCardRect.Y - RulerThickness && vp.Y <= FrontCardRect.Bottom + 20)
-                        return (TransformHandle.GuideV, g);
+                    double x = DocToView(guide.DocPos, 0, back).X;
+                    if (Math.Abs(vp.X - x) <= 5 && vp.Y >= card.Y - RulerThickness && vp.Y <= card.Bottom + 20)
+                        return (TransformHandle.GuideV, guide);
                 }
-            }
-
-            // Top / left ruler strip hit-test to drag out new guides
-            var topRuler = new Rect(FrontCardRect.X, FrontCardRect.Y - RulerThickness, FrontCardRect.Width, RulerThickness);
-            if (topRuler.Contains(vp)) return (TransformHandle.RulerTop, null);
-            var leftRuler = new Rect(FrontCardRect.X - RulerThickness, FrontCardRect.Y, RulerThickness, FrontCardRect.Height);
-            if (leftRuler.Contains(vp)) return (TransformHandle.RulerLeft, null);
-            if (HasBackCard)
-            {
-                var topRulerB = new Rect(BackCardRect.X, BackCardRect.Y - RulerThickness, BackCardRect.Width, RulerThickness);
-                if (topRulerB.Contains(vp)) return (TransformHandle.RulerTop, null);
-                var leftRulerB = new Rect(BackCardRect.X - RulerThickness, BackCardRect.Y, RulerThickness, BackCardRect.Height);
-                if (leftRulerB.Contains(vp)) return (TransformHandle.RulerLeft, null);
             }
         }
 
-        return (TransformHandle.None, null);
+        return (body ? TransformHandle.Body : TransformHandle.None, null);
+
+        TransformHandle HitRuler(Rect card)
+        {
+            var top = new Rect(card.X, card.Y - RulerThickness, card.Width, RulerThickness);
+            var left = new Rect(card.X - RulerThickness, card.Y, RulerThickness, card.Height);
+            if (top.Contains(vp) && vp.Y < card.Y) return TransformHandle.RulerTop;
+            if (left.Contains(vp) && vp.X < card.X) return TransformHandle.RulerLeft;
+            return TransformHandle.None;
+        }
     }
+
+    public bool IsOnBack(Point point) => HasBackCard &&
+        new Rect(BackCardRect.X - RulerThickness, BackCardRect.Y - RulerThickness,
+            BackCardRect.Width + RulerThickness, BackCardRect.Height + RulerThickness).Contains(point);
 
     public Cursor GetCursorFor(TransformHandle h) => h switch
     {
@@ -240,17 +261,13 @@ internal sealed class CanvasOverlay : Control
                 }
             }
 
-            if (SnapToCardCenterH)
-            {
-                double cy = FrontCardRect.Y + FrontCardRect.Height * 0.5;
-                ctx.DrawLine(SnapPen, new Point(FrontCardRect.X, cy), new Point(FrontCardRect.Right, cy));
-            }
-            if (SnapToCardCenterV)
-            {
-                double cx = FrontCardRect.X + FrontCardRect.Width * 0.5;
-                ctx.DrawLine(SnapPen, new Point(cx, FrontCardRect.Y), new Point(cx, FrontCardRect.Bottom));
-            }
         }
+
+        var card = TransformCardRect;
+        if (SnapToCardCenterH)
+            ctx.DrawLine(SnapPen, new Point(card.X, card.Center.Y), new Point(card.Right, card.Center.Y));
+        if (SnapToCardCenterV)
+            ctx.DrawLine(SnapPen, new Point(card.Center.X, card.Y), new Point(card.Center.X, card.Bottom));
 
         if (ShowTransformBox && PortraitDocW > 0 && PortraitDocH > 0)
         {
@@ -267,8 +284,11 @@ internal sealed class CanvasOverlay : Control
             ctx.DrawGeometry(CyanFill, BoxPen, geo);
 
             // Rotation stem & knob
-            ctx.DrawLine(BoxPen, mids[0], rotKnob);
-            ctx.DrawEllipse(Brushes.White, HandlePen, rotKnob, 5.0, 5.0);
+            if (SupportsRotation)
+            {
+                ctx.DrawLine(BoxPen, mids[0], rotKnob);
+                ctx.DrawEllipse(Brushes.White, HandlePen, rotKnob, 5.0, 5.0);
+            }
 
             // Center crosshair (+)
             ctx.DrawLine(BoxPen, new Point(center.X - 6, center.Y), new Point(center.X + 6, center.Y));

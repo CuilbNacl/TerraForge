@@ -87,7 +87,8 @@ internal static partial class PassRenderer
                 canvas.Scale(doc.BackTextScale);
                 canvas.Translate(-301.5f * px, -48.5f * py);
                 using var block = art.Svg("pass2-back-text.svg", bottom: art.Top, width: 639, height: 97);
-                Raster.PaintBitmap(canvas, block, SKRect.Create(639 * px, 97 * py));
+                art.DrawTransformedLogo(canvas, 301.5f * px, 48.5f * py, InkRect(block, SKRect.Create(639 * px, 97 * py)), true,
+                    () => Raster.PaintBitmap(canvas, block, SKRect.Create(639 * px, 97 * py)));
                 art.Meta(canvas, meta, Round(34 * py), 300, 0, 61.5f * py);
                 canvas.Restore();
             }

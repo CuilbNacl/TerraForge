@@ -7,6 +7,8 @@ public sealed record PreviewSandwich(RgbaBuffer Underlay, RgbaBuffer Overlay,
     RgbaBuffer? PortraitClipMask, PreviewPortraitPlacement Placement)
 {
     public const int MaxTextureEdge = 1024;
+    public RgbaBuffer? LinkedBackground { get; init; }
+    public RgbaBuffer? LinkedBackgroundClip { get; init; }
 }
 
 /// <summary>Placement and offsets in the original document coordinate system.</summary>
@@ -26,6 +28,9 @@ public sealed record PreviewPortraitPlacement(string TemplateId, int Width, int 
         float w = rect.Width * scaleX, h = rect.Height * scaleY;
         return (rect.MidX - w / 2, rect.MidY - h / 2, w, h);
     }
+
+    public PreviewPortraitPlacement CanvasAligned() =>
+        new(TemplateId, Width, Height, SKRect.Create(Width, Height));
 
     internal static SKRect Place(int w, int h, SKRect box, float scale, float x, float y, bool cover, bool bottom)
     {

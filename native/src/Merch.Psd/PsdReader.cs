@@ -46,6 +46,73 @@ public static class PsdReader
     private const long MaxDecodedBytes = 512L * 1024 * 1024;
     private const int MaxDimension = 16384;
 
+    public static RgbaBuffer ReadFlattened(Stream input)
+    {
+        if (!input.CanRead || !input.CanSeek)
+            throw new ArgumentException("PSD input must be readable and seekable.", nameof(input));
+        long start = input.Position;
+        if (Ascii(input, 4) != "8BPS" || U16(input) != 1)
+            throw new InvalidDataException("Expected an 8BPS version 1 PSD file.");
+        Skip(input, 6);
+        int channels = U16(input);
+        int height = I32(input), width = I32(input), depth = U16(input), mode = U16(input);
+        if (width <= 0 || height <= 0 || width > MaxDimension || height > MaxDimension
+            || channels is < 3 or > 56 || mode != 3 || depth is not (8 or 16))
+            throw new InvalidDataException("Unsupported PSD composite format.");
+        Skip(input, U32(input));
+        Skip(input, U32(input));
+        uint layerLength = U32(input);
+        long compositeStart = End(input, layerLength, input.Length);
+        bool hasAlpha = layerLength == 0 && channels == 4;
+        if (layerLength >= 6 && U32(input) >= 2)
+            hasAlpha = channels >= 4 && unchecked((short)U16(input)) < 0;
+        input.Position = compositeStart;
+        if (input.Length - compositeStart < 2)
+        {
+            input.Position = start;
+            var document = Read(input);
+            long retained = document.Layers.Sum(layer => layer.Image.Pixels.LongLength);
+            return BlitToCanvas(width, height, document.Layers.Where(layer => layer.Visible).ToArray(), ref retained);
+        }
+
+        int compression = U16(input);
+        if (compression > 3) throw new InvalidDataException("Unsupported PSD composite compression.");
+        int rowBytes = width * (depth / 8);
+        long budget = 0;
+        ReserveBudget(ref budget, width * (long)height * 4, "composite RGBA");
+        var rgba = new byte[checked(width * height * 4)];
+        if (!hasAlpha)
+            for (int i = 3; i < rgba.Length; i += 4) rgba[i] = 255;
+        int planeCount = hasAlpha ? 4 : 3;
+        ushort[]? lengths = null;
+        if (compression == 1)
+        {
+            lengths = new ushort[planeCount * height];
+            for (int i = 0; i < lengths.Length; i++) lengths[i] = U16(input);
+            Skip(input, (channels - planeCount) * height * 2L);
+        }
+        using var zip = compression is 2 or 3 ? new ZLibStream(input, CompressionMode.Decompress, leaveOpen: true) : null;
+        var row = new byte[rowBytes];
+        var packed = lengths is null ? null : new byte[lengths.Max()];
+        for (int c = 0; c < planeCount; c++)
+        {
+            for (int y = 0; y < height; y++)
+            {
+                if (lengths is not null)
+                {
+                    var segment = packed.AsSpan(0, lengths[c * height + y]);
+                    input.ReadExactly(segment);
+                    UnpackRow(segment, row);
+                }
+                else (zip as Stream ?? input).ReadExactly(row);
+                if (compression == 3) UndoPrediction(row, depth);
+                for (int x = 0; x < width; x++)
+                    rgba[(y * width + x) * 4 + c] = row[x * (depth / 8)];
+            }
+        }
+        return new(width, height, rgba);
+    }
+
     public static PsdDocument Read(Stream input)
     {
         if (!input.CanRead || !input.CanSeek)
@@ -456,33 +523,7 @@ public static class PsdReader
                 long rowPeak = transient;
                 ReserveBudget(ref rowPeak, rowLengths[y], "PackBits row buffer");
                 var packed = ReadBytes(input, rowLengths[y]);
-                int dst = y * rowBytes;
-                int dstEnd = dst + rowBytes;
-                int src = 0;
-                while (src < packed.Length && dst < dstEnd)
-                {
-                    sbyte n = unchecked((sbyte)packed[src++]);
-                    if (n >= 0)
-                    {
-                        int count = n + 1;
-                        if (src + count > packed.Length || dst + count > dstEnd)
-                            throw new InvalidDataException($"PackBits literal run invalid at row {y}.");
-                        Array.Copy(packed, src, outBuf, dst, count);
-                        src += count;
-                        dst += count;
-                    }
-                    else if (n != -128)
-                    {
-                        int count = 1 - n;
-                        if (src >= packed.Length || dst + count > dstEnd)
-                            throw new InvalidDataException($"PackBits repeat run invalid at row {y}.");
-                        byte v = packed[src++];
-                        outBuf.AsSpan(dst, count).Fill(v);
-                        dst += count;
-                    }
-                }
-                if (dst != dstEnd)
-                    throw new InvalidDataException($"PackBits row {y} decoded {dst - y * rowBytes}/{rowBytes} bytes.");
+                UnpackRow(packed, outBuf.AsSpan(y * rowBytes, rowBytes));
             }
             return outBuf;
         }
@@ -506,29 +547,44 @@ public static class PsdReader
                 throw new InvalidDataException("ZIP channel exceeded expected uncompressed byte count.");
 
             if (compression == 3)
-            {
-                for (int y = 0; y < height; y++)
-                {
-                    int rowStart = y * rowBytes;
-                    if (depth == 16)
-                    {
-                        for (int x = 2; x < rowBytes; x += 2)
-                        {
-                            ushort prev = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(rowStart + x - 2, 2));
-                            ushort delta = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(rowStart + x, 2));
-                            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(rowStart + x, 2), unchecked((ushort)(prev + delta)));
-                        }
-                    }
-                    else
-                    {
-                        for (int x = 1; x < rowBytes; x++)
-                            data[rowStart + x] = unchecked((byte)(data[rowStart + x] + data[rowStart + x - 1]));
-                    }
-                }
-            }
+                for (int y = 0; y < height; y++) UndoPrediction(data.AsSpan(y * rowBytes, rowBytes), depth);
             return data;
         }
         throw new InvalidDataException($"Unsupported PSD compression type: {compression}.");
+    }
+
+    private static void UnpackRow(ReadOnlySpan<byte> packed, Span<byte> row)
+    {
+        int src = 0, dst = 0;
+        while (src < packed.Length && dst < row.Length)
+        {
+            sbyte code = unchecked((sbyte)packed[src++]);
+            if (code == -128) continue;
+            int count = code >= 0 ? code + 1 : 1 - code;
+            int encodedCount = code >= 0 ? count : 1;
+            if (encodedCount > packed.Length - src || count > row.Length - dst)
+                throw new InvalidDataException("Invalid PackBits run.");
+            if (code >= 0) packed.Slice(src, count).CopyTo(row.Slice(dst, count));
+            else row.Slice(dst, count).Fill(packed[src]);
+            src += encodedCount;
+            dst += count;
+        }
+        if (dst != row.Length) throw new InvalidDataException("Truncated PackBits row.");
+    }
+
+    private static void UndoPrediction(Span<byte> row, int depth)
+    {
+        if (depth == 8)
+        {
+            for (int x = 1; x < row.Length; x++) row[x] = unchecked((byte)(row[x] + row[x - 1]));
+            return;
+        }
+        for (int x = 2; x < row.Length; x += 2)
+        {
+            ushort prev = BinaryPrimitives.ReadUInt16BigEndian(row[(x - 2)..]);
+            ushort delta = BinaryPrimitives.ReadUInt16BigEndian(row[x..]);
+            BinaryPrimitives.WriteUInt16BigEndian(row[x..], unchecked((ushort)(prev + delta)));
+        }
     }
 
     private static string ReadPascal(Stream input, int alignment)

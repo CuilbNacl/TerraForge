@@ -18,9 +18,64 @@ public static class AkmtRenderer
         var bounds = SKRect.Create(w, h);
         var manifestLayers = pkg.Manifest.Layers ?? [];
 
-        SKBitmap DrawSide(string side) => Raster.Draw(w, h, canvas =>
+        SKBitmap DrawSide(string side) => DrawLayers(doc, pkg, def, assetsRoot, fonts, images,
+            manifestLayers.Where(l => l is not null && string.Equals(l.Side, side, StringComparison.OrdinalIgnoreCase)));
+        using var front = DrawSide("front");
+        using var backReadable = DrawSide("back");
+        using var backMirrored = Raster.Draw(w, h, c =>
         {
-            foreach (var layer in manifestLayers.Where(l => l is not null && string.Equals(l.Side, side, StringComparison.OrdinalIgnoreCase)))
+            c.Translate(w, 0);
+            c.Scale(-1, 1);
+            c.DrawBitmap(backReadable, 0, 0);
+        });
+        using var whiteInk = Raster.Draw(w, h, c =>
+        {
+            c.DrawBitmap(backMirrored, 0, 0);
+            using var paint = new SKPaint { Color = SKColors.Black, BlendMode = SKBlendMode.SrcIn };
+            c.DrawRect(bounds, paint);
+        });
+
+        var layers = new[]
+        {
+            new RenderedLayer(LayerRole.WhiteInkBack, "背面白墨", Raster.GetBuffer(whiteInk)),
+            new RenderedLayer(LayerRole.Back, "背面", Raster.GetBuffer(backMirrored)),
+            new RenderedLayer(LayerRole.Character, "正面", Raster.GetBuffer(front))
+        };
+        return new RenderResult(def, Array.AsReadOnly(layers), Raster.GetBuffer(front))
+        {
+            BackPreview = Raster.GetBuffer(backReadable)
+        };
+    }
+
+    internal static PreviewSandwich RenderCutoutReference(DocumentSnapshot doc, AkmtTemplatePackage pkg,
+        string assetsRoot, FontEngine fonts)
+    {
+        var def = pkg.ToDefinition();
+        var front = (pkg.Manifest.Layers ?? []).Where(layer => layer is not null
+            && string.Equals(layer.Side, "front", StringComparison.OrdinalIgnoreCase)).ToArray();
+        static bool IsPortrait(AkmtLayerSpec layer) => string.Equals(layer.Type, "portrait", StringComparison.OrdinalIgnoreCase);
+        int split = Array.FindIndex(front, layer => layer.Opacity > 0 && IsPortrait(layer));
+        if (split < 0) split = front.Length;
+        using var underlay = DrawLayers(doc, pkg, def, assetsRoot, fonts, null,
+            front.Take(split).Where(layer => !IsPortrait(layer)), PreviewSandwich.MaxTextureEdge);
+        using var overlay = DrawLayers(doc, pkg, def, assetsRoot, fonts, null,
+            front.Skip(split + 1).Where(layer => !IsPortrait(layer)), PreviewSandwich.MaxTextureEdge);
+        var placement = new PreviewPortraitPlacement(def.Id, def.Width, def.Height);
+        return new(Raster.GetBuffer(underlay), Raster.GetBuffer(overlay), null,
+            doc.PortraitCanvasAligned ? placement.CanvasAligned() : placement);
+    }
+
+    private static SKBitmap DrawLayers(DocumentSnapshot doc, AkmtTemplatePackage pkg, TemplateDefinition def,
+        string assetsRoot, FontEngine fonts, BitmapDecodeCache? images, IEnumerable<AkmtLayerSpec> layers, int maxEdge = 0)
+    {
+        int w = def.Width, h = def.Height;
+        float scale = maxEdge > 0 ? Math.Min(1f, maxEdge / (float)Math.Max(w, h)) : 1f;
+        int pixelW = Math.Max(1, (int)MathF.Round(w * scale));
+        int pixelH = Math.Max(1, (int)MathF.Round(h * scale));
+        return Raster.Draw(pixelW, pixelH, canvas =>
+        {
+            canvas.Scale(pixelW / (float)w, pixelH / (float)h);
+            foreach (var layer in layers)
             {
                 byte alpha = (byte)Math.Clamp(MathF.Round(layer.Opacity * 255f), 0f, 255f);
                 if (alpha == 0) continue;
@@ -85,7 +140,7 @@ public static class AkmtRenderer
                         if (doc.PortraitAlphaLevelsEnabled)
                             art.ApplyAlphaLevels(bmp);
                         var (dx, dy, dw, dh) = PortraitPlacement.ComputeRect(
-                            def.Id, w, h, bmp.Width, bmp.Height,
+                            doc.PortraitCanvasAligned ? "" : def.Id, w, h, bmp.Width, bmp.Height,
                             doc.PortraitScale, doc.PortraitX, doc.PortraitY,
                             doc.PortraitScaleX, doc.PortraitScaleY);
                         using var portraitPaint = alpha < 255 ? new SKPaint { Color = SKColors.White.WithAlpha(alpha) } : null;
@@ -218,32 +273,6 @@ public static class AkmtRenderer
                 }
             }
         });
-
-        using var front = DrawSide("front");
-        using var backReadable = DrawSide("back");
-        using var backMirrored = Raster.Draw(w, h, c =>
-        {
-            c.Translate(w, 0);
-            c.Scale(-1, 1);
-            c.DrawBitmap(backReadable, 0, 0);
-        });
-        using var whiteInk = Raster.Draw(w, h, c =>
-        {
-            c.DrawBitmap(backMirrored, 0, 0);
-            using var paint = new SKPaint { Color = SKColors.Black, BlendMode = SKBlendMode.SrcIn };
-            c.DrawRect(bounds, paint);
-        });
-
-        var layers = new[]
-        {
-            new RenderedLayer(LayerRole.WhiteInkBack, "背面白墨", Raster.GetBuffer(whiteInk)),
-            new RenderedLayer(LayerRole.Back, "背面", Raster.GetBuffer(backMirrored)),
-            new RenderedLayer(LayerRole.Character, "正面", Raster.GetBuffer(front))
-        };
-        return new RenderResult(def, Array.AsReadOnly(layers), Raster.GetBuffer(front))
-        {
-            BackPreview = Raster.GetBuffer(backReadable)
-        };
     }
 
     private static string ResolveBinding(AkmtLayerSpec layer, DocumentSnapshot doc) =>

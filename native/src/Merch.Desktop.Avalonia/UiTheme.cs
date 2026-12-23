@@ -177,7 +177,7 @@ internal sealed class UiTheme
         };
     }
 
-    public Border MakeDropzoneButtonHost(Button btn)
+    public Border MakeDropzoneButtonHost(Button btn, bool dashed = false)
     {
         btn.Background = Brushes.Transparent;
         btn.BorderThickness = new Thickness(0);
@@ -187,14 +187,26 @@ internal sealed class UiTheme
         btn.HorizontalAlignment = HorizontalAlignment.Stretch;
         btn.HorizontalContentAlignment = HorizontalAlignment.Center;
         btn.Padding = new Thickness(10, 10);
-        return new Border
+        var host = new Border
         {
             Background = DropzoneBg,
             BorderBrush = DropzoneBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
-            Child = btn
+            BorderThickness = new Thickness(dashed ? 0 : 1),
+            CornerRadius = new CornerRadius(6)
         };
+        if (dashed)
+        {
+            var outline = new global::Avalonia.Controls.Shapes.Rectangle
+            {
+                RadiusX = 6, RadiusY = 6, StrokeThickness = 1,
+                StrokeDashArray = new global::Avalonia.Collections.AvaloniaList<double> { 4, 3 },
+                IsHitTestVisible = false
+            };
+            outline.Bind(global::Avalonia.Controls.Shapes.Shape.StrokeProperty, host.GetObservable(global::Avalonia.Controls.Border.BorderBrushProperty));
+            host.Child = new Grid { Children = { btn, outline } };
+        }
+        else host.Child = btn;
+        return host;
     }
 
     public static BoxShadows MakeShadow(Color color, double blur = 28, double offsetY = 10) =>

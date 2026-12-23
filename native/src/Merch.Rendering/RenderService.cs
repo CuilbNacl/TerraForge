@@ -39,6 +39,14 @@ public sealed class RenderService : IDisposable
         return art.DragPreview ?? throw new InvalidOperationException("The built-in renderer did not produce drag layers.");
     }
 
+    public PreviewSandwich RenderCutoutReference(DocumentSnapshot snapshot, string assetsRoot,
+        CustomLibraryStore? library, AkmtTemplatePackage? externalPackage)
+    {
+        return externalPackage is null
+            ? RenderPreviewSandwich(snapshot with { PortraitMask = null }, assetsRoot, library)
+            : AkmtRenderer.RenderCutoutReference(snapshot, externalPackage, assetsRoot, _fonts);
+    }
+
     private TemplateArtwork CreateArtwork(DocumentSnapshot snapshot, string assetsRoot, CustomLibraryStore? library)
     {
         var definition = TemplateCatalog.Load(assetsRoot).Get(snapshot.TemplateId);
@@ -51,7 +59,7 @@ public sealed class RenderService : IDisposable
 
     private static RenderResult? RenderBuiltIn(TemplateArtwork art)
     {
-        return art.Definition.Id switch
+        var result = art.Definition.Id switch
         {
             "ram" => RamRenderer.Render(art),
             "pass1" => PassRenderer.Render(art, pass2: false),
@@ -69,6 +77,7 @@ public sealed class RenderService : IDisposable
 #endif
             _ => throw new InvalidOperationException($"No renderer registered for '{art.Definition.Id}'.")
         };
+        return result is null ? null : result with { StageLogos = art.StageLogos.ToArray() };
     }
 
     public RgbaBuffer RenderPromo(DocumentSnapshot snapshot, RenderResult result, string assetsRoot, AkmtTemplatePackage? externalPackage = null) =>

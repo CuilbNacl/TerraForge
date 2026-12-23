@@ -1,679 +1,762 @@
-using System.Runtime.InteropServices;
+﻿using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Media.Imaging;
-using Avalonia.Platform;
+using Avalonia.Platform.Storage;
+using Avalonia.VisualTree;
 using Merch.Core;
+using Merch.Psd;
+using Merch.Rendering;
 using SkiaSharp;
 
 namespace Merch.Desktop.Avalonia;
 
 internal sealed class CutoutStudioView : UserControl
 {
-    private sealed record CutoutState(PortraitMaskShape[] Shapes, MaskAnchor[] Draft, bool StartOpaque, bool Invert, float FeatherPx);
-
-    private readonly string _templateId;
     private readonly int _docW;
     private readonly int _docH;
-    private readonly float _portraitScale;
-    private readonly float _portraitX;
-    private readonly float _portraitY;
-    private readonly SKBitmap? _portrait;
-    private readonly bool _english;
-    private readonly List<MaskAnchor> _currentPoints = [];
-    private readonly List<PortraitMaskShape> _shapes = [];
-    private readonly Stack<CutoutState> _undo = new();
-    private readonly Stack<CutoutState> _redo = new();
-    private readonly Image _canvasImage = new() { Stretch = Stretch.Uniform };
-    private readonly ComboBox _opBox = new() { SelectedIndex = 0 };
-    private readonly ComboBox _toolBox = new() { SelectedIndex = 0 };
-    private readonly ComboBox _viewBox = new() { SelectedIndex = 0 };
-    private readonly CheckBox _startOpaqueBox = new();
-    private readonly CheckBox _invertBox = new();
-    private readonly Slider _featherSlider = new() { Minimum = 0, Maximum = 24, Value = 0 };
-    private readonly TextBlock _hint = new() { Foreground = Brush.Parse("#9ba6b7"), FontSize = 12 };
-    private (int ShapeIdx, int PointIdx, int Part)? _dragTarget; // Part: 0=anchor, 1=inHandle, 2=outHandle, 3=pullSymmetric; ShapeIdx==-1 for draft
-    private SKPoint _dragStartDoc;
-    private bool _dragMoved;
-    private WriteableBitmap? _bitmap;
-    private float _docDrawW = 640f;
-    private float _docDrawH = 640f;
-    private int _previewW = 640;
-    private int _previewH = 640;
-    private float _previewScale = 1f;
-    private bool _suppressHistory;
-    private bool _featherGestureActive;
-    private CutoutState _lastState = new([], [], false, false, 0f);
+    private readonly PreviewPortraitPlacement _placement;
+    private readonly bool _hasBackground;
+    private readonly Func<bool, string> _templateLabel;
+    private readonly IStorageProvider _storage;
+    private readonly Action<Func<bool, string>> _status;
+    private readonly CutoutCanvasControl _canvas;
+    private readonly Grid _stage = new();
+    private readonly List<Action> _refresh = [];
+    private StackPanel _shapeRows = new() { Spacing = 4 };
+    private PortraitMaskShape[] _shownShapes = [];
+    private int _shownActive = -2;
+    private UiTheme _theme;
+    private bool _english;
+    private bool _sync;
+    private bool _busy;
+    private bool _disposed;
+    private bool _sourceReplaced;
+    private string _fileName;
 
-    public PortraitMask? ResultMask { get; private set; }
-    public event Action<PortraitMask?>? MaskApplied;
+    public event Action<PortraitMask?, float?, float?, float?>? MaskApplied;
+    public event Action<byte[], byte[]?, string, bool>? CutoutBakedApplied;
 
-    public CutoutStudioView(
-        string templateId, int docW, int docH, ReadOnlyMemory<byte> portraitBytes,
-        PortraitMask? existingMask, bool english,
-        float portraitScale = 1f, float portraitX = 0f, float portraitY = 0f,
-        bool alphaLevelsEnabled = false, int alphaBlack = 175, int alphaWhite = 241, float alphaGamma = 1f,
-        string? portraitFilePath = null)
+    public CutoutStudioView(string templateId, int docW, int docH, DocumentSnapshot document, bool english,
+        PreviewSandwich? reference, UiTheme theme, bool hasBackground, Func<bool, string> templateLabel,
+        IStorageProvider storage, Action<Func<bool, string>> status)
     {
-        _templateId = templateId;
         _docW = docW;
         _docH = docH;
-        _portraitScale = portraitScale;
-        _portraitX = portraitX;
-        _portraitY = portraitY;
+        _theme = theme;
         _english = english;
-        bool useFile = !string.IsNullOrWhiteSpace(portraitFilePath) && File.Exists(portraitFilePath);
-        if (useFile || !portraitBytes.IsEmpty)
+        _hasBackground = hasBackground;
+        _templateLabel = templateLabel;
+        _storage = storage;
+        _status = status;
+        _placement = reference?.Placement ?? new PreviewPortraitPlacement(templateId, docW, docH);
+        if (document.PortraitCanvasAligned) _placement = _placement.CanvasAligned();
+        _fileName = Path.GetFileName(document.PortraitFilePath) ?? "portrait.png";
+        _canvas = new(docW, docH, ComputePlacement)
         {
-            using Stream ps = useFile ? File.OpenRead(portraitFilePath!) : new MemoryStream(portraitBytes.ToArray(), false);
-            var bmp = Merch.Rendering.BitmapDecodeCache.DecodeStreamBounded(ps, 2560, "The portrait could not be decoded.");
-            if (alphaLevelsEnabled)
-                ApplyAlphaLevels(bmp, alphaBlack, alphaWhite, alphaGamma);
-            _portrait = bmp;
+            ClipToBounds = true, Focusable = true,
+            Rotation = document.PortraitRotationDeg, FlipH = document.PortraitFlipH, FlipV = document.PortraitFlipV
+        };
+        InitialTransform = new(document.PortraitScale, document.PortraitX, document.PortraitY);
+        AspectX = document.PortraitScaleX;
+        AspectY = document.PortraitScaleY;
+        if (reference is not null)
+        {
+            _canvas.ReferenceUnderlay = AsImage(reference.Underlay);
+            _canvas.ReferenceOverlay = AsImage(reference.Overlay);
         }
 
-        bool startOpaque = existingMask?.StartOpaque ?? false;
-        if (existingMask is not null)
+        try
         {
-            _shapes.AddRange(existingMask.Shapes);
-            _invertBox.IsChecked = existingMask.Invert;
-            _featherSlider.Value = existingMask.FeatherPx;
+            if (document.HasPortrait)
+            {
+                using Stream input = !string.IsNullOrWhiteSpace(document.PortraitFilePath) && File.Exists(document.PortraitFilePath)
+                    ? File.OpenRead(document.PortraitFilePath) : new MemoryStream(document.PortraitBytes.ToArray(), false);
+                var source = BitmapDecodeCache.DecodeStreamBounded(input, 0);
+                if (document.PortraitAlphaLevelsEnabled)
+                    BitmapDecodeCache.ApplyAlphaLevelsLut(source, document.PortraitAlphaBlack,
+                        document.PortraitAlphaWhite, document.PortraitAlphaGamma);
+                if (templateId == "nameplate" && !document.PortraitCanvasAligned)
+                    _canvas.DefaultFrame = new(docW * PortraitPlacement.NameplateFrameLeft, 0,
+                        docW * PortraitPlacement.NameplateFrameRight, docH);
+                var mask = document.PortraitMask;
+                int baseMode = mask?.StartOpaque == true ? 1
+                    : _canvas.DefaultFrame.HasValue && (mask is null || mask.UseDefaultFrame) ? 2 : 0;
+                _canvas.SetSource(source, InitialTransform, mask, baseMode);
+            }
+            _canvas.Changed += Refresh;
+            _canvas.CameraChanged += RefreshCamera;
+            _canvas.HoleDetected += () => Notify("检测到主体内的空洞，路径已设为「排除」", "Inner path set to Exclude");
+            DragDrop.SetAllowDrop(_stage, true);
+            _stage.AddHandler(DragDrop.DragOverEvent, (_, e) =>
+            {
+                e.DragEffects = !_busy && e.DataTransfer.TryGetFiles()?.Any(f => IsSupported(f.Name)) == true
+                    ? DragDropEffects.Copy : DragDropEffects.None;
+                e.Handled = true;
+            });
+            _stage.AddHandler(DragDrop.DropEvent, async (_, e) =>
+            {
+                e.Handled = true;
+                var file = e.DataTransfer.TryGetFiles()?.OfType<IStorageFile>().FirstOrDefault(f => IsSupported(f.Name));
+                if (file is not null) await LoadAsync(file);
+            });
+            BuildLayout();
         }
-        _startOpaqueBox.IsChecked = startOpaque;
-        Background = Brush.Parse("#0d0f13");
-
-        _toolBox.ItemsSource = new[]
+        catch
         {
-            I18n.T(english, "钢笔添加", "Pen Add"),
-            I18n.T(english, "调整锚点/手柄", "Edit Handles")
-        };
-        _opBox.ItemsSource = new[]
-        {
-            I18n.T(english, "相加 (Add)", "Add"),
-            I18n.T(english, "减去 (Subtract)", "Subtract"),
-            I18n.T(english, "交集 (Intersect)", "Intersect"),
-            I18n.T(english, "排除 (Exclude)", "Exclude")
-        };
-        _viewBox.ItemsSource = new[]
-        {
-            I18n.T(english, "红膜叠加", "Red Overlay"),
-            I18n.T(english, "仅主体人物", "Subject Only"),
-            I18n.T(english, "仅背景区域", "Background Only")
-        };
-        _startOpaqueBox.Content = I18n.T(english, "默认全显底板", "Start Opaque");
-        _startOpaqueBox.Foreground = Brush.Parse("#e6ebf3");
-        _invertBox.Content = I18n.T(english, "反相蒙版", "Invert Mask");
-        _invertBox.Foreground = Brush.Parse("#e6ebf3");
-
-        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), Margin = new Thickness(14) };
-        var bar = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
-        var closeLoopBtn = new Button { Content = I18n.T(english, "闭合路径", "Close Path"), Margin = new Thickness(0, 0, 6, 4) };
-        var undoBtn = new Button { Content = I18n.T(english, "撤销", "Undo"), Margin = new Thickness(0, 0, 6, 4) };
-        var redoBtn = new Button { Content = I18n.T(english, "重做", "Redo"), Margin = new Thickness(0, 0, 6, 4) };
-        var clearBtn = new Button { Content = I18n.T(english, "清空全部", "Clear All"), Margin = new Thickness(0, 0, 6, 4) };
-        var applyBtn = new Button { Content = I18n.T(english, "应用至主画布", "Apply Mask"), Background = Brush.Parse("#0eb1f4"), Foreground = Brush.Parse("#111318"), Margin = new Thickness(0, 0, 0, 4) };
-
-        _toolBox.Margin = new Thickness(0, 0, 6, 4);
-        _opBox.Margin = new Thickness(0, 0, 6, 4);
-        _viewBox.Margin = new Thickness(0, 0, 6, 4);
-        _startOpaqueBox.Margin = new Thickness(0, 0, 8, 4);
-        _invertBox.Margin = new Thickness(0, 0, 8, 4);
-        _featherSlider.Width = 96;
-        _featherSlider.Margin = new Thickness(4, 0, 8, 4);
-
-        bar.Children.Add(_toolBox);
-        bar.Children.Add(_opBox);
-        bar.Children.Add(_viewBox);
-        bar.Children.Add(_startOpaqueBox);
-        bar.Children.Add(_invertBox);
-        bar.Children.Add(new TextBlock { Text = I18n.T(english, "羽化:", "Feather:"), VerticalAlignment = VerticalAlignment.Center, Foreground = Brush.Parse("#9ba6b7"), Margin = new Thickness(0, 0, 0, 4) });
-        var featherBox = UiTheme.CreateEditableSliderBox(_featherSlider, v => $"{Math.Round(v):0}px", displayScale: 1.0, width: 46, fontSize: 11);
-        featherBox.Background = Brush.Parse("#1e2430");
-        featherBox.Foreground = Brushes.White;
-        featherBox.BorderBrush = Brush.Parse("#364156");
-        featherBox.Margin = new Thickness(4, 0, 2, 4);
-        bar.Children.Add(featherBox);
-        bar.Children.Add(_featherSlider);
-        bar.Children.Add(closeLoopBtn);
-        bar.Children.Add(undoBtn);
-        bar.Children.Add(redoBtn);
-        bar.Children.Add(clearBtn);
-        bar.Children.Add(applyBtn);
-        root.Children.Add(bar);
-
-        var frame = new Border
-        {
-            Background = Brush.Parse("#1e2430"),
-            BorderBrush = Brush.Parse("#313c4b"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
-            ClipToBounds = true,
-            Child = _canvasImage
-        };
-        Grid.SetRow(frame, 1);
-        root.Children.Add(frame);
-
-        _hint.Margin = new Thickness(4, 10, 4, 0);
-        _hint.Text = I18n.T(english,
-            "左键添加锚点 · 至少 3 点后点「闭合路径」提交 · 右键撤回草稿点 · 预览与成品共用同一份 StartOpaque / Invert / Feather Alpha 合成",
-            "Left-click adds anchor · Close Path (>=3 pts) · Right-click pops point · Preview matches final alpha compositing 1:1");
-        Grid.SetRow(_hint, 2);
-        root.Children.Add(_hint);
-        Content = root;
-
-        _canvasImage.PointerPressed += (_, e) =>
-        {
-            var p = e.GetPosition(_canvasImage);
-            var prop = e.GetCurrentPoint(_canvasImage).Properties;
-            if (prop.IsRightButtonPressed)
-            {
-                if (_currentPoints.Count > 0)
-                {
-                    PushUndo();
-                    _currentPoints.RemoveAt(_currentPoints.Count - 1);
-                    SyncLastState();
-                    Redraw();
-                }
-                return;
-            }
-            if (!prop.IsLeftButtonPressed) return;
-            var docPt = MapToDoc(p, _canvasImage.Bounds.Size);
-            if (docPt is null) return;
-            if (_toolBox.SelectedIndex == 1)
-            {
-                bool shift = e.KeyModifiers.HasFlag(global::Avalonia.Input.KeyModifiers.Shift);
-                _dragTarget = HitTest(docPt.Value, shift);
-                if (_dragTarget is not null)
-                {
-                    _dragStartDoc = docPt.Value;
-                    _dragMoved = false;
-                    e.Pointer.Capture(_canvasImage);
-                }
-                return;
-            }
-            PushUndo();
-            _currentPoints.Add(new MaskAnchor(docPt.Value.X, docPt.Value.Y, docPt.Value.X, docPt.Value.Y, docPt.Value.X, docPt.Value.Y));
-            SyncLastState();
-            Redraw();
-        };
-
-        _canvasImage.PointerMoved += (_, e) =>
-        {
-            if (_dragTarget is null) return;
-            var docPt = MapToDoc(e.GetPosition(_canvasImage), _canvasImage.Bounds.Size);
-            if (docPt is null) return;
-            if (!_dragMoved)
-            {
-                if (Dist2(_dragStartDoc.X, _dragStartDoc.Y, docPt.Value.X, docPt.Value.Y) < 0.25f)
-                    return;
-                PushUndo();
-                _dragMoved = true;
-            }
-            ApplyDrag(_dragTarget.Value, docPt.Value);
-            Redraw();
-        };
-        _canvasImage.PointerReleased += (_, e) =>
-        {
-            if (_dragTarget is null) return;
-            _dragTarget = null;
-            e.Pointer.Capture(null);
-            SyncLastState();
-        };
-        _canvasImage.PointerCaptureLost += (_, _) =>
-        {
-            if (_dragTarget is null) return;
-            _dragTarget = null;
-            SyncLastState();
-        };
-
-        closeLoopBtn.Click += (_, _) =>
-        {
-            if (_currentPoints.Count < 3) return;
-            PushUndo();
-            var op = _opBox.SelectedIndex switch
-            {
-                1 => PortraitMaskOperation.Subtract,
-                2 => PortraitMaskOperation.Intersect,
-                3 => PortraitMaskOperation.Exclude,
-                _ => PortraitMaskOperation.Add
-            };
-            _shapes.Add(new PortraitMaskShape(op, true, _currentPoints.ToArray()));
-            _currentPoints.Clear();
-            SyncLastState();
-            Redraw();
-        };
-        undoBtn.Click += (_, _) =>
-        {
-            if (_undo.Count == 0) return;
-            _redo.Push(CaptureState());
-            RestoreState(_undo.Pop());
-            Redraw();
-        };
-        redoBtn.Click += (_, _) =>
-        {
-            if (_redo.Count == 0) return;
-            _undo.Push(CaptureState());
-            RestoreState(_redo.Pop());
-            Redraw();
-        };
-        clearBtn.Click += (_, _) =>
-        {
-            if (_shapes.Count == 0 && _currentPoints.Count == 0) return;
-            PushUndo();
-            _shapes.Clear();
-            _currentPoints.Clear();
-            SyncLastState();
-            Redraw();
-        };
-        applyBtn.Click += (_, _) =>
-        {
-            bool startOp = _startOpaqueBox.IsChecked == true;
-            bool inv = _invertBox.IsChecked == true;
-            bool enabled = _shapes.Count > 0 || inv;
-            ResultMask = enabled
-                ? new PortraitMask(_shapes.ToArray(), StartOpaque: startOp, Invert: inv, FeatherPx: (float)_featherSlider.Value)
-                : null;
-            MaskApplied?.Invoke(ResultMask);
-        };
-
-        _lastState = CaptureState();
-        _toolBox.SelectionChanged += (_, _) => Redraw();
-        _viewBox.SelectionChanged += (_, _) => Redraw();
-        _startOpaqueBox.IsCheckedChanged += (_, _) =>
-        {
-            if (!_suppressHistory)
-            {
-                _undo.Push(_lastState);
-                _redo.Clear();
-            }
-            SyncLastState();
-            Redraw();
-        };
-        _invertBox.IsCheckedChanged += (_, _) =>
-        {
-            if (!_suppressHistory)
-            {
-                _undo.Push(_lastState);
-                _redo.Clear();
-            }
-            SyncLastState();
-            Redraw();
-        };
-        _featherSlider.PointerPressed += (_, _) =>
-        {
-            if (!_featherGestureActive)
-            {
-                _featherGestureActive = true;
-                _undo.Push(_lastState);
-                _redo.Clear();
-            }
-        };
-        _featherSlider.PointerReleased += (_, _) => { _featherGestureActive = false; SyncLastState(); };
-        _featherSlider.PointerCaptureLost += (_, _) => { _featherGestureActive = false; SyncLastState(); };
-        _featherSlider.ValueChanged += (_, _) =>
-        {
-            if (!_suppressHistory && !_featherGestureActive)
-            {
-                _undo.Push(_lastState);
-                _redo.Clear();
-            }
-            SyncLastState();
-            Redraw();
-        };
-        AttachedToVisualTree += (_, _) => Redraw();
-        DetachedFromVisualTree += (_, _) => { _canvasImage.Source = null; _bitmap?.Dispose(); _bitmap = null; };
+            _canvas.Dispose();
+            throw;
+        }
     }
+
+    private CutoutTransform InitialTransform { get; }
+    private float AspectX { get; set; }
+    private float AspectY { get; set; }
+    private TextBlock? _zoom;
+
+    public void ApplyTheme(UiTheme theme) { _theme = theme; BuildLayout(); }
+    public void ApplyLanguage(bool english) { _english = english; BuildLayout(); }
+    public bool HandleKeyDown(KeyEventArgs e) => !_busy && _canvas.HandleKeyDown(e);
+    public bool HandleKeyUp(KeyEventArgs e) => _canvas.HandleKeyUp(e);
+    public void Deactivate() => _canvas.Deactivate();
 
     public void DisposePortrait()
     {
-        _canvasImage.Source = null;
-        _bitmap?.Dispose(); _bitmap = null;
-        _portrait?.Dispose();
+        _disposed = true;
+        _canvas.Deactivate();
+        if (!_busy) _canvas.Dispose();
     }
 
-    private CutoutState CaptureState() =>
-        new(_shapes.ToArray(), _currentPoints.ToArray(), _startOpaqueBox.IsChecked == true, _invertBox.IsChecked == true, (float)_featherSlider.Value);
+    private string T(string zh, string en) => I18n.T(_english, zh, en);
+    private void Notify(string zh, string en) => _status(english => I18n.T(english, zh, en));
+    private static SKImage AsImage(RgbaBuffer pixels) => SKImage.FromPixelCopy(
+        new SKImageInfo(pixels.Width, pixels.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul), pixels.Pixels);
 
-    private void SyncLastState() => _lastState = CaptureState();
-
-    private void RestoreState(CutoutState s)
+    private SKRect ComputePlacement(CutoutTransform transform)
     {
-        _suppressHistory = true;
+        if (_canvas.Source is not { } source) return SKRect.Empty;
+        if (_sourceReplaced)
+        {
+            float scale = _docH / (float)source.Height * transform.Scale;
+            float w = source.Width * scale, h = source.Height * scale;
+            return SKRect.Create((_docW - w) / 2 + transform.X, (_docH - h) / 2 + transform.Y, w, h);
+        }
+        var (x, y, width, height) = _placement.ComputeRect(source.Width, source.Height,
+            transform.Scale, transform.X, transform.Y, AspectX, AspectY);
+        return SKRect.Create(x, y, width, height);
+    }
+
+    private void BuildLayout()
+    {
+        _refresh.Clear();
+        _shownActive = -2;
+        _canvas.ApplyTheme(_theme);
+        Background = _theme.Bg;
+        if (_stage.Parent is Border oldStage) oldStage.Child = null;
+        _shapeRows = new StackPanel { Spacing = 4 };
+        var root = new Grid { RowDefinitions = new("Auto,*"), Margin = new Thickness(8), RowSpacing = 8 };
+        root.Children.Add(Panel(BuildToolbar()));
+        var body = new Grid { ColumnDefinitions = new("*,296"), ColumnSpacing = 8 };
+        Grid.SetRow(body, 1);
+        root.Children.Add(body);
+        BuildStage();
+        body.Children.Add(new Border
+        {
+            Child = _stage, Background = _theme.StageBg, BorderBrush = _theme.Border,
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), ClipToBounds = true
+        });
+        var sidebar = Panel(new ScrollViewer { Content = BuildInspector(), HorizontalScrollBarVisibility =
+            global::Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
+        Grid.SetColumn(sidebar, 1);
+        body.Children.Add(sidebar);
+        Content = root;
+        Refresh();
+    }
+
+    private Border Panel(Control child) => new()
+    {
+        Child = child, Background = _theme.Panel, BorderBrush = _theme.Border, BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(8), Padding = new Thickness(8)
+    };
+
+    private Control BuildToolbar()
+    {
+        var left = new WrapPanel();
+        var right = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        left.Children.Add(Button(() => _canvas.Source is null ? T("上传图片 / PSD", "Upload Image / PSD")
+            : T("更换图片 / PSD", "Replace Image / PSD"), async () => await PickAsync(), primary: true));
+        var tools = new[] { T("移动 (V)", "Move (V)"), T("钢笔 (P)", "Pen (P)"), T("锚点 (A)", "Anchor (A)"), T("抓手 (H)", "Hand (H)") };
+        left.Children.Add(Segment(tools.Select((label, i) => Button(() => label,
+            () => _canvas.SetTool((CutoutTool)i), selected: () => (int)_canvas.Tool == i)).ToArray()));
+        var transform = Button(() => _canvas.IsTransforming ? T("自由变换中", "Transforming") : T("自由变换 (T)", "Free Transform (T)"),
+            _canvas.ToggleTransform, HasSource, selected: () => _canvas.IsTransforming);
+        left.Children.Add(Segment(transform,
+            Button(() => "✕", () => _canvas.FinishTransform(false), visible: () => _canvas.IsTransforming),
+            Button(() => T("✓ 确定", "✓ Confirm"), () => _canvas.FinishTransform(true), visible: () => _canvas.IsTransforming)));
+        left.Children.Add(Button(() => T("裁切", "Trim"), async () => await TrimAsync(), HasSource));
+        left.Children.Add(Segment(Ops().Select((label, i) => Button(() => label,
+            () => _canvas.SetOperation((PortraitMaskOperation)i),
+            selected: () => (int)_canvas.Operation == i, dot: CutoutCanvasControl.OpBrushes[i])).ToArray()));
+
+        _zoom = Label("", muted: true);
+        _zoom.Margin = new Thickness(6, 0);
+        _zoom.VerticalAlignment = VerticalAlignment.Center;
+        right.Children.Add(_zoom);
+        right.Children.Add(Button(() => T("模板参考", "Template Reference"),
+            () => _canvas.SetReference(!_canvas.ReferenceEnabled, _canvas.ReferenceOpacity),
+            () => _canvas.ReferenceOverlay is not null, selected: () => _canvas.ReferenceEnabled));
+        right.Children.Add(Button(() => T("标尺/基准线", "Rulers / Guides"), _canvas.ToggleRulers,
+            selected: () => _canvas.ShowRulers));
+        right.Children.Add(Button(() => T("清除基准线", "Clear Guides"), _canvas.ClearGuides, visible: () => _canvas.HasGuides));
+        right.Children.Add(Button(() => T("适应", "Fit"), _canvas.FitViewport, HasSource));
+        right.Children.Add(Segment(Button(() => T("撤销", "Undo"), _canvas.Undo, () => _canvas.CanUndo),
+            Button(() => T("重做", "Redo"), _canvas.Redo, () => _canvas.CanRedo)));
+        var previews = new[] { T("红膜", "Red Overlay"), T("人物层", "Character"), T("背景层", "Background") };
+        right.Children.Add(Segment(previews.Select((label, i) => Button(() => label,
+            () => _canvas.SetPreview((CutoutPreview)i), selected: () => (int)_canvas.Preview == i)).ToArray()));
+        var toolbar = new Grid { ColumnDefinitions = new("1.35*,*"), ColumnSpacing = 8 };
+        Grid.SetColumn(right, 1);
+        toolbar.Children.Add(left);
+        toolbar.Children.Add(right);
+        return toolbar;
+    }
+
+    private void BuildStage()
+    {
+        _stage.Children.Clear();
+        _stage.Children.Add(_canvas);
+        var drop = Button(() => T("拖入或点击上传原图 / PSD 开始抠图", "Drop or click to upload an image / PSD"),
+            async () => await PickAsync(), primary: true);
+        drop.HorizontalAlignment = HorizontalAlignment.Center;
+        var empty = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
+            Margin = new Thickness(24), Background = _theme.DropzoneBg, CornerRadius = new CornerRadius(12),
+            BorderBrush = _theme.DropzoneBorder, BorderThickness = new Thickness(1),
+            Child = new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+                Spacing = 8, Margin = new Thickness(12),
+                Children =
+                {
+                    drop,
+                    Label(T($"当前目标画布：{_templateLabel(false)}（{_docW} × {_docH} px）· 高分辨率图自动重采样",
+                        $"Target canvas: {_templateLabel(true)} ({_docW} × {_docH} px) · High-resolution resampling"), muted: true)
+                }
+            }
+        };
+        var hint = Label("", muted: true);
+        empty.PointerPressed += async (_, e) =>
+        {
+            if (_busy || !e.GetCurrentPoint(empty).Properties.IsLeftButtonPressed
+                || e.Source is Button || e.Source is Control child && child.GetVisualAncestors().Contains(drop)) return;
+            e.Handled = true;
+            await PickAsync();
+        };
+        var hintPill = Panel(hint);
+        hintPill.IsHitTestVisible = false;
+        hintPill.HorizontalAlignment = HorizontalAlignment.Center;
+        hintPill.VerticalAlignment = VerticalAlignment.Bottom;
+        hintPill.Margin = new Thickness(12, 0, 12, 12);
+        _stage.Children.Add(empty);
+        _stage.Children.Add(hintPill);
+        _refresh.Add(() =>
+        {
+            empty.IsVisible = !HasSource();
+            hintPill.IsVisible = HasSource();
+            hint.Text = _canvas.IsTransforming
+                ? T("拖动移动或缩放 · Alt 居中 · Enter 确定 · Esc 取消", "Drag to move or scale · Alt centers · Enter confirms · Esc cancels")
+                : _canvas.Tool switch
+                {
+                    CutoutTool.Pen => T("拖拉贝塞尔手柄 · Shift 吸附 · Alt 编辑 · 点击起点闭合",
+                        "Drag Bézier handles · Shift snaps · Alt edits · Click first anchor to close"),
+                    CutoutTool.Select => T("拖动锚点或手柄 · 双击切换平滑 · Delete 删除", "Drag points or handles · Double-click to smooth · Delete removes"),
+                    _ => T("拖动平移 · Alt + 滚轮缩放", "Drag to pan · Alt + wheel zooms")
+                };
+        });
+    }
+
+    private Control BuildInspector()
+    {
+        var source = Label("", muted: true);
+        _refresh.Add(() => source.Text = (_canvas.Source is { } bitmap
+            ? T($"原图 {bitmap.Width} × {bitmap.Height} px", $"Source {bitmap.Width} × {bitmap.Height} px") + "\n"
+            : "") + T($"目标 {_docW} × {_docH} px · 600 DPI", $"Target {_docW} × {_docH} px · 600 DPI"));
+        var x = Number(() => _canvas.Transform.X, value => _canvas.SetTransform(_canvas.Transform with { X = value }));
+        var y = Number(() => _canvas.Transform.Y, value => _canvas.SetTransform(_canvas.Transform with { Y = value }));
+        var composition = Section(T($"画布构图与重采样（{_templateLabel(false)}）", $"Composition & Resampling ({_templateLabel(true)})"),
+            source,
+            NumericSlider(T("原图缩放", "Source Scale"), 20, 400, () => _canvas.Transform.Scale * 100,
+                v => _canvas.SetTransform(_canvas.Transform with { Scale = v / 100 }), "%"),
+            Pair(Field(T("X 偏移", "X Offset"), x), Field(T("Y 偏移", "Y Offset"), y)),
+            Button(() => T("重置构图裁切", "Reset Composition"), () => _canvas.SetTransform(
+                _sourceReplaced ? new(1, 0, 0) : InitialTransform), HasSource));
+
+        var reference = Section(T("模板图层参考预览", "Template Layer Reference"),
+            Check(T("模板图层参考预览", "Show Template Layers"), () => _canvas.ReferenceEnabled,
+                v => _canvas.SetReference(v, _canvas.ReferenceOpacity), () => _canvas.ReferenceOverlay is not null),
+            NumericSlider(T("参考层不透明度", "Reference Opacity"), 15, 100, () => _canvas.ReferenceOpacity * 100,
+                v => _canvas.SetReference(_canvas.ReferenceEnabled, v / 100), "%", () => _canvas.ReferenceOverlay is not null));
+
+        var baseMode = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        _refresh.Add(() =>
+        {
+            bool frame = _canvas.DefaultFrame.HasValue;
+            if (baseMode.ItemCount != (frame ? 3 : 2))
+                baseMode.ItemsSource = frame ? new[] { T("空白", "Empty"), T("全图", "Full Image"), T("默认框", "Default Frame") }
+                    : new[] { T("空白", "Empty"), T("全图", "Full Image") };
+            baseMode.SelectedIndex = _canvas.BaseMode;
+            baseMode.IsEnabled = HasSource() && !_busy;
+        });
+        baseMode.SelectionChanged += (_, _) =>
+        {
+            if (!_sync && baseMode.SelectedIndex >= 0)
+                _canvas.SetMaskOptions(baseMode.SelectedIndex, _canvas.Invert, _canvas.Feather);
+        };
+        var mask = Section(T("蒙版设置", "Mask Settings"), Field(T("基础蒙版", "Mask Base"), baseMode),
+            NumericSlider(T("边缘羽化", "Edge Feather"), 0, 24, () => _canvas.Feather,
+                v => _canvas.SetMaskOptions(_canvas.BaseMode, _canvas.Invert, v), " px"),
+            Check(T("反相选区", "Invert Selection"), () => _canvas.Invert,
+                value => _canvas.SetMaskOptions(_canvas.BaseMode, value, _canvas.Feather), HasSource));
+
+        var pathsTitle = Label("", bold: true);
+        pathsTitle.VerticalAlignment = VerticalAlignment.Center;
+        _refresh.Add(() => pathsTitle.Text = T($"布尔路径（{_canvas.Shapes.Count}）", $"Boolean Paths ({_canvas.Shapes.Count})"));
+        var clear = Button(() => T("清空", "Clear"), _canvas.ClearShapes, () => _canvas.Shapes.Count > 0 || _canvas.HasDraft);
+        var pathsHeader = new DockPanel();
+        DockPanel.SetDock(clear, Dock.Right);
+        pathsHeader.Children.Add(clear);
+        pathsHeader.Children.Add(pathsTitle);
+        var paths = Panel(new StackPanel { Spacing = 6, Children =
+        {
+            pathsHeader,
+            new ScrollViewer { MaxHeight = 210, Content = _shapeRows }
+        } });
+
+        var primary = Button(() => _hasBackground
+            ? T($"一键应用到「{_templateLabel(false)}」（立绘+背景）", $"Apply to {_templateLabel(true)} (Both Layers)")
+            : _sourceReplaced ? T($"应用人物抠图到「{_templateLabel(false)}」", $"Apply Cutout to {_templateLabel(true)}")
+                : T($"应用钢笔蒙版到「{_templateLabel(false)}」", $"Apply Pen Mask to {_templateLabel(true)}"),
+            async () => await ApplyAsync(_hasBackground),
+            () => HasSource() && (!_hasBackground && !_sourceReplaced || _canvas.HasMask || _canvas.CanClose), true);
+        var secondary = Button(() => _sourceReplaced ? T("仅应用人物抠图（不含背景）", "Apply Character Only")
+                : T("应用矢量蒙版（仅裁切立绘）", "Apply Vector Mask"),
+            async () => await ApplyAsync(false),
+            () => HasSource() && (!_sourceReplaced || _canvas.HasMask || _canvas.CanClose), visible: () => _hasBackground);
+        var export = Section(T("应用与导出（人物立绘 + 完整背景）", "Apply & Export (Character + Background)"),
+            primary, secondary,
+            Pair(Button(() => T("导出双层 PSD", "Export Two-Layer PSD"), async () => await ExportAsync(true), Exportable),
+                Button(() => T("导出人物 PNG", "Export Character PNG"), async () => await ExportAsync(false), Exportable)));
+        return new StackPanel { Spacing = 8, Children = { composition, reference, mask, paths, export } };
+    }
+
+    private Control Section(string title, params Control[] fields)
+    {
+        var stack = new StackPanel { Spacing = 7 };
+        stack.Children.Add(Label(title, bold: true));
+        foreach (var field in fields) stack.Children.Add(field);
+        return Panel(stack);
+    }
+
+    private Control Segment(params Button[] buttons)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 1 };
+        foreach (var button in buttons) { button.Margin = new Thickness(0); panel.Children.Add(button); }
+        return new Border
+        {
+            Child = panel, BorderBrush = _theme.Border, BorderThickness = new Thickness(1),
+            Background = _theme.PanelAlt, CornerRadius = new CornerRadius(14), Margin = new Thickness(2),
+            Padding = new Thickness(1)
+        };
+    }
+
+    private static Grid Pair(Control first, Control second)
+    {
+        var grid = new Grid { ColumnDefinitions = new("*,*"), ColumnSpacing = 4 };
+        Grid.SetColumn(second, 1);
+        grid.Children.Add(first);
+        grid.Children.Add(second);
+        return grid;
+    }
+
+    private Control Field(string title, Control input) => new StackPanel { Spacing = 3, Children = { Label(title, muted: true), input } };
+    private TextBlock Label(string text, bool muted = false, bool bold = false) => new()
+    {
+        Text = text, Foreground = muted ? _theme.Muted : _theme.Text, FontSize = bold ? 12 : 11,
+        FontWeight = bold ? FontWeight.SemiBold : FontWeight.Normal, TextWrapping = TextWrapping.Wrap
+    };
+
+    private Button Button(Func<string> label, Action action, Func<bool>? enabled = null, bool primary = false,
+        Func<bool>? selected = null, Func<bool>? visible = null, IBrush? dot = null)
+    {
+        var text = Label("");
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
+        if (dot is not null)
+            content.Children.Add(new Border { Width = 6, Height = 6, Background = dot, CornerRadius = new CornerRadius(3),
+                VerticalAlignment = VerticalAlignment.Center });
+        content.Children.Add(text);
+        var button = new Button { Content = content, Margin = new Thickness(2) };
+        button.Click += (_, _) => action();
+        _refresh.Add(Update);
+        return button;
+
+        void Update()
+        {
+            bool active = selected?.Invoke() == true;
+            text.Text = label();
+            text.Foreground = primary ? _theme.AccentInk : active ? _theme.Accent : _theme.Text;
+            button.IsEnabled = !_busy && (enabled?.Invoke() ?? true);
+            button.IsVisible = visible?.Invoke() ?? true;
+            UiTheme.StyleButton(button, primary ? _theme.Accent : active ? _theme.AccentTint : _theme.InputBg,
+                text.Foreground, active ? _theme.AccentTintBorder : _theme.Border,
+                fontSize: 11, radius: 12, padding: new Thickness(7, 4));
+        }
+    }
+
+    private CheckBox Check(string label, Func<bool> get, Action<bool> set, Func<bool> enabled)
+    {
+        var box = new CheckBox { Content = label, Foreground = _theme.Text, FontSize = 11 };
+        _refresh.Add(() => { box.IsChecked = get(); box.IsEnabled = enabled() && !_busy; });
+        box.IsCheckedChanged += (_, _) => { if (!_sync) set(box.IsChecked == true); };
+        return box;
+    }
+
+    private TextBox Number(Func<float> get, Action<float> set, Func<bool>? enabled = null, string suffix = "")
+    {
+        var box = new TextBox { FontSize = 11, Foreground = _theme.Text, Background = _theme.InputBg,
+            BorderBrush = _theme.Border, Padding = new Thickness(5, 3), MinHeight = 25 };
+        string Format() => get().ToString("0.##", CultureInfo.InvariantCulture) + suffix;
+        void Commit()
+        {
+            if (_sync || _busy || _disposed) return;
+            string input = (box.Text ?? "").Trim();
+            if (suffix.Trim().Length > 0 && input.EndsWith(suffix.Trim(), StringComparison.Ordinal))
+                input = input[..^suffix.Trim().Length].TrimEnd();
+            if (float.TryParse(input, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) && float.IsFinite(value))
+                set(value);
+            box.Text = Format();
+        }
+        _refresh.Add(() =>
+        {
+            if (!box.IsFocused) box.Text = Format();
+            box.IsEnabled = !_busy && (enabled?.Invoke() ?? HasSource());
+        });
+        box.LostFocus += (_, _) => Commit();
+        box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Commit(); e.Handled = true; } };
+        return box;
+    }
+
+    private Control NumericSlider(string title, float min, float max, Func<float> get, Action<float> set,
+        string suffix, Func<bool>? enabled = null)
+    {
+        var slider = new Slider { Minimum = min, Maximum = max, SmallChange = 1, LargeChange = 5 };
+        var box = Number(get, v => set(Math.Clamp(v, min, max)), enabled, suffix);
+        var row = new Grid { ColumnDefinitions = new("*,66"), ColumnSpacing = 5 };
+        row.Children.Add(slider);
+        Grid.SetColumn(box, 1);
+        row.Children.Add(box);
+        _refresh.Add(() =>
+        {
+            slider.Value = get();
+            slider.IsEnabled = !_busy && (enabled?.Invoke() ?? HasSource());
+        });
+        slider.ValueChanged += (_, _) => { if (!_sync) set((float)slider.Value); };
+        return Field(title, row);
+    }
+
+    private string[] Ops() => [T("合并", "Add"), T("减去", "Subtract"), T("交叉", "Intersect"), T("排除", "Exclude")];
+    private bool HasSource() => _canvas.Source is not null;
+    private bool Exportable() => HasSource() && _canvas.HasMask;
+
+    private void RefreshCamera() { if (_zoom is not null) _zoom.Text = $"{_canvas.CamScale:P0}"; }
+
+    private void Refresh()
+    {
+        if (_disposed) return;
+        _sync = true;
         try
         {
-            _shapes.Clear();
-            _shapes.AddRange(s.Shapes);
-            _currentPoints.Clear();
-            _currentPoints.AddRange(s.Draft);
-            _startOpaqueBox.IsChecked = s.StartOpaque;
-            _invertBox.IsChecked = s.Invert;
-            _featherSlider.Value = s.FeatherPx;
-            SyncLastState();
+            foreach (var update in _refresh) update();
+            _shapeRows.IsEnabled = !_busy;
+            RefreshCamera();
+            RefreshShapeRows();
         }
-        finally
+        finally { _sync = false; }
+    }
+
+    private void RefreshShapeRows()
+    {
+        if (_shownActive == _canvas.ActiveShape && _shownShapes.SequenceEqual(_canvas.Shapes)) return;
+        _shownActive = _canvas.ActiveShape;
+        _shownShapes = _canvas.Shapes.ToArray();
+        _shapeRows.Children.Clear();
+        for (int i = 0; i < _shownShapes.Length; i++)
         {
-            _suppressHistory = false;
-        }
-    }
-
-    private void PushUndo()
-    {
-        _undo.Push(CaptureState());
-        _redo.Clear();
-    }
-
-    private SKPoint? MapToDoc(Point uiPoint, Size imgSize)
-    {
-        if (imgSize.Width <= 1 || imgSize.Height <= 1 || _previewW <= 0 || _previewH <= 0 || _docDrawW <= 0 || _docDrawH <= 0)
-            return null;
-        // Invert using the actual rendered bitmap dimensions (_previewW x _previewH) and exclude any padding outside _docDrawW x _docDrawH.
-        float fit = (float)Math.Min(imgSize.Width / _previewW, imgSize.Height / _previewH);
-        float drawW = _previewW * fit, drawH = _previewH * fit;
-        float ox = ((float)imgSize.Width - drawW) * 0.5f;
-        float oy = ((float)imgSize.Height - drawH) * 0.5f;
-        float validW = _docDrawW * fit;
-        float validH = _docDrawH * fit;
-        if (uiPoint.X < ox || uiPoint.X > ox + validW || uiPoint.Y < oy || uiPoint.Y > oy + validH)
-            return null;
-        float px = ((float)uiPoint.X - ox) / fit;
-        float py = ((float)uiPoint.Y - oy) / fit;
-        return new SKPoint(Math.Clamp(px / _previewScale, 0f, _docW), Math.Clamp(py / _previewScale, 0f, _docH));
-    }
-
-    private static void ApplyAlphaLevels(SKBitmap bitmap, int black, int white, float gamma)
-    {
-        int b = Math.Clamp(black, 0, 254);
-        int w = Math.Clamp(white, b + 1, 255);
-        double invGamma = 1.0 / Math.Max(0.05, gamma);
-        Span<byte> lut = stackalloc byte[256];
-        for (int i = 0; i < lut.Length; i++)
-        {
-            double normalized = Math.Clamp((i - b) / (double)(w - b), 0.0, 1.0);
-            lut[i] = (byte)Math.Floor(Math.Pow(normalized, invGamma) * 255.0 + 0.5);
-        }
-        var pixels = bitmap.GetPixelSpan();
-        var writable = MemoryMarshal.CreateSpan(ref MemoryMarshal.GetReference(pixels), pixels.Length);
-        for (int y = 0; y < bitmap.Height; y++)
-            for (int x = 0; x < bitmap.Width; x++)
+            int index = i;
+            var shape = _shownShapes[i];
+            var brush = CutoutCanvasControl.OpBrushes[(int)shape.Operation];
+            var select = new Button
             {
-                int ai = y * bitmap.RowBytes + x * 4 + 3;
-                writable[ai] = lut[writable[ai]];
-            }
-        bitmap.NotifyPixelsChanged();
-    }
-
-    private SKBitmap BuildAlphaMask(int pw, int ph, float scale)
-    {
-        var info = new SKImageInfo(pw, ph, SKColorType.Rgba8888, SKAlphaType.Unpremul);
-        using var surface = SKSurface.Create(info);
-        var c = surface.Canvas;
-        c.Clear(_startOpaqueBox.IsChecked == true ? SKColors.White : SKColors.Transparent);
-
-        c.Save();
-        c.Scale(scale, scale);
-        foreach (var shape in _shapes)
-        {
-            if (!shape.Closed || shape.Points.Count < 3) continue;
-            using var path = new SKPath();
-            path.MoveTo(shape.Points[0].X, shape.Points[0].Y);
-            for (int i = 0; i < shape.Points.Count; i++)
-            {
-                var pt = shape.Points[i];
-                var next = shape.Points[(i + 1) % shape.Points.Count];
-                path.CubicTo(pt.OutX, pt.OutY, next.InX, next.InY, next.X, next.Y);
-            }
-            path.Close();
-
-            using var elementSurf = SKSurface.Create(info);
-            var ec = elementSurf.Canvas;
-            ec.Clear(SKColors.Transparent);
-            ec.Scale(scale, scale);
-            using var white = new SKPaint { Color = SKColors.White, IsAntialias = true };
-            ec.DrawPath(path, white);
-            using var elementImg = elementSurf.Snapshot();
-
-            using var combine = new SKPaint
-            {
-                BlendMode = shape.Operation switch
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Content = new StackPanel
                 {
-                    PortraitMaskOperation.Subtract => SKBlendMode.DstOut,
-                    PortraitMaskOperation.Intersect => SKBlendMode.DstIn,
-                    PortraitMaskOperation.Exclude => SKBlendMode.Xor,
-                    _ => SKBlendMode.SrcOver
+                    Orientation = Orientation.Horizontal, Spacing = 5,
+                    Children =
+                    {
+                        new TextBlock { Text = new[] { "+", "−", "∩", "⊕" }[(int)shape.Operation], Foreground = brush },
+                        Label(T($"路径 {i + 1} · {shape.Points.Count} 点", $"Path {i + 1} · {shape.Points.Count} pts"))
+                    }
                 }
             };
-            c.Restore();
-            c.DrawImage(elementImg, 0, 0, combine);
-            c.Save();
-            c.Scale(scale, scale);
+            bool active = i == _shownActive;
+            var activeBackground = active ? _theme.AccentTint : _theme.InputBg;
+            UiTheme.StyleButton(select, activeBackground, _theme.Text, active ? _theme.AccentTintBorder : _theme.Border,
+                fontSize: 11, padding: new Thickness(5, 3));
+            select.Click += (_, _) => _canvas.SelectShape(index);
+            var op = new ComboBox { ItemsSource = Ops(), SelectedIndex = (int)shape.Operation, FontSize = 11,
+                MinHeight = 26, Padding = new Thickness(5, 2) };
+            op.SelectionChanged += (_, _) =>
+            {
+                if (!_sync && op.SelectedIndex >= 0) _canvas.SetShapeOperation(index, (PortraitMaskOperation)op.SelectedIndex);
+            };
+            var remove = new Button { Content = "×" };
+            UiTheme.StyleButton(remove, _theme.InputBg, _theme.DangerText, _theme.Border, fontSize: 12, padding: new Thickness(5, 3));
+            remove.Click += (_, _) => _canvas.RemoveShape(index);
+            var row = new Grid { ColumnDefinitions = new("*,Auto,Auto"), ColumnSpacing = 3 };
+            Grid.SetColumn(op, 1);
+            Grid.SetColumn(remove, 2);
+            row.Children.Add(select);
+            row.Children.Add(op);
+            row.Children.Add(remove);
+            _shapeRows.Children.Add(row);
         }
-        c.Restore();
-
-        if (_invertBox.IsChecked == true)
-        {
-            using var xor = new SKPaint { Color = SKColors.White, BlendMode = SKBlendMode.Xor };
-            c.DrawRect(0, 0, pw, ph, xor);
-        }
-
-        using var rawSnap = surface.Snapshot();
-        float feather = Math.Clamp((float)_featherSlider.Value, 0f, 30f) * scale;
-        if (feather > 0.1f)
-        {
-            using var finalSurf = SKSurface.Create(info);
-            var fc = finalSurf.Canvas;
-            fc.Clear(SKColors.Transparent);
-            using var blur = SKImageFilter.CreateBlur(feather, feather);
-            using var bp = new SKPaint { ImageFilter = blur };
-            fc.DrawImage(rawSnap, 0, 0, bp);
-            using var blurredSnap = finalSurf.Snapshot();
-            return SKBitmap.FromImage(blurredSnap);
-        }
-        return SKBitmap.FromImage(rawSnap);
     }
 
-    private void Redraw()
+    private static readonly string[] ImagePatterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.psd"];
+    private static bool IsSupported(string name) => ImagePatterns.Contains("*" + Path.GetExtension(name).ToLowerInvariant());
+
+    private async Task PickAsync()
     {
-        const int maxDim = 900;
-        _previewScale = Math.Min(1f, (float)maxDim / Math.Max(_docW, _docH));
-        _docDrawW = Math.Max(1f, _docW * _previewScale);
-        _docDrawH = Math.Max(1f, _docH * _previewScale);
-        _previewW = Math.Max(1, (int)MathF.Ceiling(_docDrawW));
-        _previewH = Math.Max(1, (int)MathF.Ceiling(_docDrawH));
-
-        using var surface = SKSurface.Create(new SKImageInfo(_previewW, _previewH, SKColorType.Rgba8888, SKAlphaType.Unpremul));
-        var c = surface.Canvas;
-        c.Clear(new SKColor(28, 32, 42));
-        using (var light = new SKPaint { Color = new SKColor(40, 46, 58) })
+        try
         {
-            for (int y = 0; y < _previewH; y += 20)
-                for (int x = (y / 20 % 2) * 20; x < _previewW; x += 40)
-                    c.DrawRect(x, y, 20, 20, light);
-        }
-
-        using var maskBmp = BuildAlphaMask(_previewW, _previewH, _previewScale);
-        int viewMode = _viewBox.SelectedIndex;
-
-        if (_portrait is not null)
-        {
-            var (dx, dy, dw, dh) = PortraitPlacement.ComputeRect(
-                _templateId, _docW, _docH, _portrait.Width, _portrait.Height,
-                _portraitScale, _portraitX, _portraitY);
-            var dst = SKRect.Create(dx * _previewScale, dy * _previewScale, dw * _previewScale, dh * _previewScale);
-
-            if (viewMode == 0) // Red overlay showing kept mask region
+            var files = await _storage.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                c.DrawBitmap(_portrait, dst);
-                using var redOverlay = new SKBitmap(_previewW, _previewH, SKColorType.Rgba8888, SKAlphaType.Unpremul);
-                using (var rc = new SKCanvas(redOverlay))
-                {
-                    rc.Clear(new SKColor(255, 64, 96, 100));
-                    using var clip = new SKPaint { BlendMode = SKBlendMode.DstIn };
-                    rc.DrawBitmap(maskBmp, 0, 0, clip);
-                }
-                c.DrawBitmap(redOverlay, 0, 0);
-            }
-            else
-            {
-                using var masked = new SKBitmap(_previewW, _previewH, SKColorType.Rgba8888, SKAlphaType.Unpremul);
-                using (var mc = new SKCanvas(masked))
-                {
-                    mc.Clear(SKColors.Transparent);
-                    mc.DrawBitmap(_portrait, dst);
-                    using var clip = new SKPaint { BlendMode = viewMode == 1 ? SKBlendMode.DstIn : SKBlendMode.DstOut };
-                    mc.DrawBitmap(maskBmp, 0, 0, clip);
-                }
-                c.DrawBitmap(masked, 0, 0);
-            }
+                Title = T("上传图片 / PSD", "Upload Image / PSD"),
+                FileTypeFilter = [new FilePickerFileType("Image / PSD") { Patterns = ImagePatterns }]
+            });
+            if (files.FirstOrDefault() is { } file) await LoadAsync(file);
         }
-
-        c.Save();
-        c.Scale(_previewScale, _previewScale);
-        using (var stroke = new SKPaint { Style = SKPaintStyle.Stroke, Color = new SKColor(14, 177, 244), StrokeWidth = 2f / _previewScale, IsAntialias = true })
-        {
-            foreach (var shape in _shapes)
-            {
-                if (!shape.Closed || shape.Points.Count < 3) continue;
-                using var path = new SKPath();
-                path.MoveTo(shape.Points[0].X, shape.Points[0].Y);
-                for (int i = 0; i < shape.Points.Count; i++)
-                {
-                    var pt = shape.Points[i];
-                    var next = shape.Points[(i + 1) % shape.Points.Count];
-                    path.CubicTo(pt.OutX, pt.OutY, next.InX, next.InY, next.X, next.Y);
-                }
-                path.Close();
-                c.DrawPath(path, stroke);
-            }
-        }
-        if (_currentPoints.Count > 0)
-        {
-            using var line = new SKPaint { Style = SKPaintStyle.Stroke, Color = SKColors.Yellow, StrokeWidth = 2f / _previewScale, IsAntialias = true };
-            using var dot = new SKPaint { Color = SKColors.White, IsAntialias = true };
-            using var path = new SKPath();
-            path.MoveTo(_currentPoints[0].X, _currentPoints[0].Y);
-            for (int i = 0; i < _currentPoints.Count - 1; i++)
-            {
-                var p0 = _currentPoints[i];
-                var p1 = _currentPoints[i + 1];
-                path.CubicTo(p0.OutX, p0.OutY, p1.InX, p1.InY, p1.X, p1.Y);
-            }
-            c.DrawPath(path, line);
-            foreach (var pt in _currentPoints)
-                c.DrawCircle(pt.X, pt.Y, 5f / _previewScale, dot);
-        }
-        c.Restore();
-
-        // Draw Bezier control handles in Edit Handles mode for easy curving.
-        if (_toolBox.SelectedIndex == 1)
-        {
-            c.Save();
-            c.Scale(_previewScale, _previewScale);
-            using var hLine = new SKPaint { Style = SKPaintStyle.Stroke, Color = new SKColor(14, 177, 244, 180), StrokeWidth = 1.5f / _previewScale, IsAntialias = true };
-            using var hDot = new SKPaint { Color = SKColors.Cyan, IsAntialias = true };
-            using var aDot = new SKPaint { Color = SKColors.White, IsAntialias = true };
-            void DrawAnchors(IReadOnlyList<MaskAnchor> pts)
-            {
-                foreach (var pt in pts)
-                {
-                    c.DrawLine(pt.InX, pt.InY, pt.X, pt.Y, hLine);
-                    c.DrawLine(pt.OutX, pt.OutY, pt.X, pt.Y, hLine);
-                    c.DrawCircle(pt.InX, pt.InY, 4.5f / _previewScale, hDot);
-                    c.DrawCircle(pt.OutX, pt.OutY, 4.5f / _previewScale, hDot);
-                    c.DrawCircle(pt.X, pt.Y, 5.5f / _previewScale, aDot);
-                }
-            }
-            foreach (var shape in _shapes) DrawAnchors(shape.Points);
-            DrawAnchors(_currentPoints);
-            c.Restore();
-        }
-
-        using var snap = surface.Snapshot();
-        using var read = SKBitmap.FromImage(snap);
-        _canvasImage.Source = null;
-        _bitmap?.Dispose();
-        _bitmap = new WriteableBitmap(new PixelSize(read.Width, read.Height), new global::Avalonia.Vector(96, 96),
-            PixelFormat.Rgba8888, AlphaFormat.Unpremul);
-        using (var lk = _bitmap.Lock())
-        {
-            var bytes = read.Bytes;
-            int stride = read.Width * 4;
-            for (int y = 0; y < read.Height; y++)
-                Marshal.Copy(bytes, y * stride, lk.Address + y * lk.RowBytes, stride);
-        }
-        _canvasImage.Source = _bitmap;
+        catch (Exception ex) { Report(ex); }
     }
 
-    private (int ShapeIdx, int PointIdx, int Part)? HitTest(SKPoint pt, bool pullHandles)
+    private async Task LoadAsync(IStorageFile file)
     {
-        float tol = 14f / Math.Max(0.05f, _previewScale);
-        float tol2 = tol * tol;
-        (int, int, int)? Check(IReadOnlyList<MaskAnchor> pts, int sIdx)
+        if (_busy || _disposed || !IsSupported(file.Name)) return;
+        SetBusy(true);
+        try
         {
-            // Prefer anchor when handles coincide (Shift+drag pulls symmetric handles out); otherwise pick closest.
-            float bestD2 = tol2;
-            (int, int, int)? best = null;
-            for (int i = 0; i < pts.Count; i++)
+            await using var input = await file.OpenReadAsync();
+            var bitmap = await Task.Run(async () =>
             {
-                var a = pts[i];
-                float dA = Dist2(pt.X, pt.Y, a.X, a.Y);
-                if (dA <= bestD2) { bestD2 = dA; best = (sIdx, i, pullHandles ? 3 : 0); }
-                if (!pullHandles && Dist2(a.X, a.Y, a.InX, a.InY) > 4f)
-                {
-                    float dIn = Dist2(pt.X, pt.Y, a.InX, a.InY);
-                    if (dIn < bestD2) { bestD2 = dIn; best = (sIdx, i, 1); }
-                }
-                if (!pullHandles && Dist2(a.X, a.Y, a.OutX, a.OutY) > 4f)
-                {
-                    float dOut = Dist2(pt.X, pt.Y, a.OutX, a.OutY);
-                    if (dOut < bestD2) { bestD2 = dOut; best = (sIdx, i, 2); }
-                }
-            }
-            return best;
+                using var buffer = input.CanSeek ? null : new MemoryStream();
+                if (buffer is not null) { await input.CopyToAsync(buffer); buffer.Position = 0; }
+                var source = buffer ?? input;
+                if (!file.Name.EndsWith(".psd", StringComparison.OrdinalIgnoreCase))
+                    return BitmapDecodeCache.DecodeStreamBounded(source, 0);
+                var rgba = PsdReader.ReadFlattened(source);
+                using var image = AsImage(rgba);
+                return SKBitmap.FromImage(image);
+            });
+            if (_disposed) { bitmap.Dispose(); return; }
+            _fileName = file.Name;
+            ReplaceSource(bitmap);
+            Notify($"已加载 {file.Name}（{bitmap.Width} × {bitmap.Height} px）",
+                $"Loaded {file.Name} ({bitmap.Width} × {bitmap.Height} px)");
         }
-        var draftHit = Check(_currentPoints, -1);
-        if (draftHit is not null) return draftHit;
-        for (int s = _shapes.Count - 1; s >= 0; s--)
-        {
-            var hit = Check(_shapes[s].Points, s);
-            if (hit is not null) return hit;
-        }
-        return null;
+        catch (Exception ex) { Report(ex); }
+        finally { SetBusy(false); }
     }
 
-    private void ApplyDrag((int ShapeIdx, int PointIdx, int Part) target, SKPoint pt)
+    private void ReplaceSource(SKBitmap bitmap, PortraitMask? mask = null, int baseMode = 0)
     {
-        if (target.ShapeIdx == -1)
+        _sourceReplaced = true;
+        AspectX = AspectY = 1;
+        _canvas.Rotation = 0;
+        _canvas.FlipH = _canvas.FlipV = false;
+        _canvas.DefaultFrame = null;
+        _canvas.SetSource(bitmap, new(1, 0, 0), mask, baseMode);
+    }
+
+    private async Task TrimAsync()
+    {
+        if (_canvas.Source is not { } source || TopLevel.GetTopLevel(this) is not Window owner) return;
+        var modes = new ComboBox
         {
-            if (target.PointIdx < 0 || target.PointIdx >= _currentPoints.Count) return;
-            _currentPoints[target.PointIdx] = UpdateAnchor(_currentPoints[target.PointIdx], target.Part, pt);
+            ItemsSource = new[] { T("透明像素", "Transparent Pixels"), T("左上角像素颜色", "Top Left Pixel Color"),
+                T("右下角像素颜色", "Bottom Right Pixel Color") },
+            SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var edges = new[] { T("顶", "Top"), T("左", "Left"), T("底", "Bottom"), T("右", "Right") }
+            .Select(s => new CheckBox { Content = s, IsChecked = true }).ToArray();
+        var edgeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        foreach (var edge in edges) edgeRow.Children.Add(edge);
+        var dialog = new Window
+        {
+            Title = T("裁切", "Trim"), Width = 340, SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, CanResize = false, Background = _theme.Bg,
+            RequestedThemeVariant = owner.ActualThemeVariant
+        };
+        var cancel = new Button { Content = T("取消", "Cancel"), IsCancel = true };
+        var confirm = new Button { Content = T("确定", "OK"), IsDefault = true };
+        UiTheme.StyleButton(cancel, _theme.InputBg, _theme.Text, _theme.Border);
+        UiTheme.StyleButton(confirm, _theme.Accent, _theme.AccentInk, _theme.AccentTintBorder);
+        cancel.Click += (_, _) => dialog.Close(false);
+        confirm.Click += (_, _) => dialog.Close(true);
+        dialog.Content = new StackPanel
+        {
+            Margin = new Thickness(16), Spacing = 10,
+            Children = { Field(T("基于", "Based On"), modes), Field(T("裁切边缘", "Trim Away"), edgeRow), Pair(cancel, confirm) }
+        };
+        if (!await dialog.ShowDialog<bool>(owner) || _disposed) return;
+        int mode = modes.SelectedIndex;
+        var selected = edges.Select(edge => edge.IsChecked == true).ToArray();
+        SetBusy(true);
+        try
+        {
+            var rect = await Task.Run(() => CutoutRaster.TrimBounds(source, mode, selected[0], selected[1], selected[2], selected[3]));
+            if (_disposed) return;
+            if (rect.IsEmpty)
+            {
+                Notify("未检测到可保留的像素", "No pixels would remain after trimming");
+                return;
+            }
+            if (rect.Width == source.Width && rect.Height == source.Height)
+            {
+                Notify("没有需要裁切的边缘", "No matching edges to trim");
+                return;
+            }
+            using var subset = new SKBitmap();
+            if (!source.ExtractSubset(subset, rect)) throw new InvalidOperationException("Unable to crop source image.");
+            var mask = _canvas.Mask;
+            if (mask.UseDefaultFrame)
+            {
+                var frame = _canvas.DefaultFrame!.Value;
+                MaskAnchor P(float x, float y) => new(x, y, x, y, x, y);
+                var frameShape = new PortraitMaskShape(PortraitMaskOperation.Add, true,
+                    [P(frame.Left, frame.Top), P(frame.Right, frame.Top), P(frame.Right, frame.Bottom), P(frame.Left, frame.Bottom)]);
+                mask = mask with { UseDefaultFrame = false, Shapes = [frameShape, .. mask.Shapes] };
+            }
+            ReplaceSource(subset.Copy(), mask, mask.StartOpaque ? 1 : 0);
+            _canvas.ToggleTransform();
+            Notify($"裁切完成：{rect.Width} × {rect.Height} px", $"Trimmed to {rect.Width} × {rect.Height} px");
+        }
+        catch (Exception ex) { Report(ex); }
+        finally { SetBusy(false); }
+    }
+
+    private async Task ApplyAsync(bool includeBackground)
+    {
+        if (_busy || !HasSource()) return;
+        _canvas.FinishTransform(true);
+        _canvas.ClosePath();
+        if (!_sourceReplaced && !includeBackground)
+        {
+            var transform = _canvas.Transform;
+            MaskApplied?.Invoke(_canvas.HasMask ? _canvas.Mask : null,
+                transform.Scale == InitialTransform.Scale ? null : transform.Scale,
+                transform.X == InitialTransform.X ? null : transform.X,
+                transform.Y == InitialTransform.Y ? null : transform.Y);
             return;
         }
-        if (target.ShapeIdx < 0 || target.ShapeIdx >= _shapes.Count) return;
-        var shape = _shapes[target.ShapeIdx];
-        var list = shape.Points.ToArray();
-        if (target.PointIdx < 0 || target.PointIdx >= list.Length) return;
-        list[target.PointIdx] = UpdateAnchor(list[target.PointIdx], target.Part, pt);
-        _shapes[target.ShapeIdx] = shape with { Points = list };
+
+        SetBusy(true);
+        try
+        {
+            var baked = await BakeAsync(includeBackground);
+            var bytes = await Task.Run(() => (EncodePng(baked.Character),
+                baked.Background is { } bg ? EncodePng(bg) : null));
+            if (!_disposed) CutoutBakedApplied?.Invoke(bytes.Item1, bytes.Item2, _fileName, includeBackground);
+        }
+        catch (Exception ex) { Report(ex); }
+        finally { SetBusy(false); }
     }
 
-    private static MaskAnchor UpdateAnchor(MaskAnchor a, int part, SKPoint pt)
+    private async Task ExportAsync(bool psd)
     {
-        if (part == 0)
+        if (_busy || !Exportable()) return;
+        SetBusy(true);
+        try
         {
-            float dx = pt.X - a.X, dy = pt.Y - a.Y;
-            return new MaskAnchor(pt.X, pt.Y, a.InX + dx, a.InY + dy, a.OutX + dx, a.OutY + dy);
+            var extension = psd ? "psd" : "png";
+            string name = Path.GetFileNameWithoutExtension(_fileName);
+            var file = await _storage.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = psd ? T("导出双层 PSD", "Export Two-Layer PSD") : T("导出人物 PNG", "Export Character PNG"),
+                DefaultExtension = extension, SuggestedFileName = $"{name}-cutout.{extension}",
+                FileTypeChoices = [new FilePickerFileType(extension.ToUpperInvariant()) { Patterns = [$"*.{extension}"] }]
+            });
+            if (file is null || _disposed) return;
+            var baked = await BakeAsync(psd);
+            if (_disposed) return;
+            await using var output = await file.OpenWriteAsync();
+            string copy = name + T(" 拷贝", " Copy");
+            await Task.Run(() =>
+            {
+                if (output.CanSeek) output.SetLength(0);
+                if (!psd) PngExport.Write(output, baked.Character);
+                else if (output.CanSeek) WritePsd(output);
+                else
+                {
+                    using var seekable = new MemoryStream();
+                    WritePsd(seekable);
+                    seekable.Position = 0;
+                    seekable.CopyTo(output);
+                }
+            });
+            if (!_disposed) Notify($"已导出 {file.Name}", $"Exported {file.Name}");
+
+            void WritePsd(Stream stream)
+            {
+                var background = baked.Background!;
+                PsdWriter.Write(stream, background,
+                    [new(LayerRole.Back, copy, background), new(LayerRole.Character, name, baked.Character)]);
+            }
         }
-        if (part == 3)
-        {
-            // Symmetric Bezier handle pull from anchor (Shift + drag).
-            float dx = pt.X - a.X, dy = pt.Y - a.Y;
-            return new MaskAnchor(a.X, a.Y, a.X - dx, a.Y - dy, pt.X, pt.Y);
-        }
-        if (part == 1) return a with { InX = pt.X, InY = pt.Y };
-        return a with { OutX = pt.X, OutY = pt.Y };
+        catch (Exception ex) { Report(ex); }
+        finally { SetBusy(false); }
     }
 
-    private static float Dist2(float x1, float y1, float x2, float y2) => (x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2);
+    private Task<(RgbaBuffer Character, RgbaBuffer? Background)> BakeAsync(bool includeBackground)
+    {
+        var source = _canvas.Source!;
+        var rect = _canvas.SourceRect;
+        var mask = _canvas.HasMask ? _canvas.Mask : null;
+        var frame = _canvas.DefaultFrame;
+        float rotation = _canvas.Rotation;
+        bool flipH = _canvas.FlipH, flipV = _canvas.FlipV;
+        return Task.Run(() => CutoutRaster.Bake(source, _docW, _docH, rect, mask, frame, rotation, flipH, flipV, includeBackground));
+    }
+
+    private static byte[] EncodePng(RgbaBuffer image)
+    {
+        using var output = new MemoryStream();
+        PngExport.Write(output, image);
+        return output.ToArray();
+    }
+
+    private void SetBusy(bool busy)
+    {
+        _busy = busy;
+        _canvas.IsEnabled = !busy;
+        if (_disposed && !busy) _canvas.Dispose();
+        else Refresh();
+    }
+
+    private void Report(Exception ex)
+    {
+        if (!_disposed) Notify($"抠图工作台操作失败：{ex.Message}", $"Cutout Studio operation failed: {ex.Message}");
+    }
+
 }

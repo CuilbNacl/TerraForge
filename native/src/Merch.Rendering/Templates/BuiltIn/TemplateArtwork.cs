@@ -35,7 +35,7 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
 
     internal void SetDragPortrait(PreviewPortraitPlacement placement, PortraitMask? mask, Action<SKCanvas>? clip = null)
     {
-        _dragPlacement = placement;
+        _dragPlacement = Document.PortraitCanvasAligned ? placement.CanvasAligned() : placement;
         if (mask is null && clip is null)
             return;
 
@@ -79,6 +79,17 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
         }
     }
 
+    internal void AttachLinkedBackground(ReadOnlyMemory<byte> source, string clip)
+    {
+        if (source.IsEmpty || DragPreview is null) return;
+        var proxy = BitmapDecodeCache.BuildProxyRgba(null, source, PreviewSandwich.MaxTextureEdge, false, 0, 255, 1);
+        DragPreview = DragPreview with
+        {
+            LinkedBackground = proxy,
+            LinkedBackgroundClip = DragBuffer(c => Overlay(c, clip))
+        };
+    }
+
     private RgbaBuffer DragBuffer(Action<SKCanvas> paint)
     {
         float scale = Math.Min(1f, PreviewSandwich.MaxTextureEdge / (float)Math.Max(Width, Height));
@@ -109,10 +120,10 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
         var mask = Document.PortraitMask;
         if (IsDragPreview)
         {
-            SetDragPortrait(new(template.Id, Width, Height), template.Id == "ram" ? null : mask);
+            SetDragPortrait(new(template.Id, Width, Height), mask);
             return;
         }
-        if (!Document.HasPortrait || mask is null || template.Id == "ram" || (mirrored && template.Id == "elite"))
+        if (!Document.HasPortrait || mask is null || (mirrored && template.Id is "ram" or "elite"))
         {
             DrawPortraitImage(canvas, Document.PortraitBytes, mirrored, Document.PortraitAlphaLevelsEnabled, transform, isMainPortrait: true);
             return;
@@ -130,47 +141,11 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
 
     internal void ApplyPortraitMask(SKCanvas canvas, PortraitMask mask)
     {
-        using var alpha = Surface(surface =>
-        {
-            if (mask.StartOpaque)
-                surface.Clear(SKColors.White);
-            foreach (var shape in mask.Shapes)
-            {
-                if (!shape.Closed || shape.Points.Count < 3)
-                    continue;
-                using var path = new SKPath();
-                var first = shape.Points[0];
-                path.MoveTo(first.X, first.Y);
-                for (int i = 0; i < shape.Points.Count; i++)
-                {
-                    var point = shape.Points[i];
-                    var next = shape.Points[(i + 1) % shape.Points.Count];
-                    path.CubicTo(point.OutX, point.OutY, next.InX, next.InY, next.X, next.Y);
-                }
-                path.Close();
-                using var element = Surface(layer =>
-                {
-                    using var white = new SKPaint { Color = SKColors.White, IsAntialias = true };
-                    layer.DrawPath(path, white);
-                });
-                using var combine = new SKPaint
-                {
-                    BlendMode = shape.Operation switch
-                    {
-                        PortraitMaskOperation.Subtract => SKBlendMode.DstOut,
-                        PortraitMaskOperation.Intersect => SKBlendMode.DstIn,
-                        PortraitMaskOperation.Exclude => SKBlendMode.Xor,
-                        _ => SKBlendMode.SrcOver
-                    }
-                };
-                surface.DrawBitmap(element, 0, 0, combine);
-            }
-            if (mask.Invert)
-                Fill(surface, Bounds, SKColors.White, SKBlendMode.Xor);
-        });
-        float feather = Math.Clamp(mask.FeatherPx, 0, 30);
-        using var blur = feather > 0.1f ? SKImageFilter.CreateBlur(feather, feather) : null;
-        using var clip = new SKPaint { BlendMode = SKBlendMode.DstIn, ImageFilter = blur };
+        SKRect? frame = template.Id == "nameplate"
+            ? new SKRect(Width * PortraitPlacement.NameplateFrameLeft, 0, Width * PortraitPlacement.NameplateFrameRight, Height)
+            : null;
+        using var alpha = CutoutRaster.BuildMask(Width, Height, 1, 1, mask, frame);
+        using var clip = new SKPaint { BlendMode = SKBlendMode.DstIn };
         canvas.DrawBitmap(alpha, 0, 0, clip);
     }
 
@@ -216,7 +191,7 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
         bool flipV = applyPortraitExtra && Document.PortraitFlipV;
 
         var (dx, dy, w, h) = PortraitPlacement.ComputeRect(
-            template.Id, Width, Height, portrait.Width, portrait.Height,
+            isMainPortrait && Document.PortraitCanvasAligned ? "" : template.Id, Width, Height, portrait.Width, portrait.Height,
             placement.Scale, placement.X, placement.Y, sx, sy);
         canvas.Save();
         if (mirrored)
@@ -460,6 +435,80 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
         return false;
     }
 
+    internal List<StageLogoGeometry> StageLogos { get; } = [];
+
+    internal void TrackLogo(SKRect target, float x, float y, float px, float py, bool back,
+        SKCanvas? canvas = null, bool rotation = false)
+    {
+        if (IsDragPreview || target.IsEmpty) return;
+        var tr = StageElementPlacement.LogoPlacement(Document);
+        if (tr.Scale <= 0) return;
+        // Recover neutral artwork bounds from the same destination rectangle used for drawing.
+        var matrix = canvas?.TotalMatrix ?? SKMatrix.Identity;
+        var pivot = matrix.MapPoint(x, y);
+        var rect = matrix.MapRect(target);
+        px *= matrix.ScaleX;
+        py *= matrix.ScaleY;
+        float cx = pivot.X - tr.X * px, cy = pivot.Y - tr.Y * py;
+        StageLogos.Add(new(new(back, cx + (rect.Left - pivot.X) / tr.Scale,
+            cy + (rect.Top - pivot.Y) / tr.Scale, rect.Width / tr.Scale,
+            rect.Height / tr.Scale, px, py, rotation), cx, cy));
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SKRect> LogoAlphaBounds = new();
+
+    internal static SKRect InkRect(SKBitmap bitmap, SKRect target, string? cacheKey = null)
+    {
+        var ink = cacheKey is null ? FindAlphaBounds(bitmap) : LogoAlphaBounds.GetOrAdd(cacheKey, _ => FindAlphaBounds(bitmap));
+        return SKRect.Create(target.Left + target.Width * ink.Left, target.Top + target.Height * ink.Top,
+            target.Width * ink.Width, target.Height * ink.Height);
+    }
+
+    private static SKRect FindAlphaBounds(SKBitmap bitmap)
+    {
+        int left = bitmap.Width, top = bitmap.Height, right = 0, bottom = 0;
+        var pixels = bitmap.GetPixelSpan();
+        bool packed = bitmap.ColorType is SKColorType.Bgra8888 or SKColorType.Rgba8888;
+        for (int y = 0; y < bitmap.Height; y++)
+        for (int x = 0; x < bitmap.Width; x++)
+        {
+            byte alpha = packed ? pixels[y * bitmap.RowBytes + x * 4 + 3] : bitmap.GetPixel(x, y).Alpha;
+            if (alpha == 0) continue;
+            left = Math.Min(left, x);
+            top = Math.Min(top, y);
+            right = Math.Max(right, x + 1);
+            bottom = y + 1;
+        }
+        return left < right ? new((float)left / bitmap.Width, (float)top / bitmap.Height,
+            (float)right / bitmap.Width, (float)bottom / bitmap.Height) : SKRect.Empty;
+    }
+
+    internal SKRect PngInkRect(string name, SKRect target)
+    {
+        var file = new FileInfo(Asset(name));
+        var ink = LogoAlphaBounds.GetOrAdd($"{file.FullName}|{file.LastWriteTimeUtc.Ticks}", _ =>
+        {
+            using var bitmap = SKBitmap.Decode(file.FullName);
+            return FindAlphaBounds(bitmap);
+        });
+        return SKRect.Create(target.Left + target.Width * ink.Left, target.Top + target.Height * ink.Top,
+            target.Width * ink.Width, target.Height * ink.Height);
+    }
+
+    internal void DrawTransformedLogo(SKCanvas canvas, float x, float y, SKRect ink, bool back, Action draw)
+    {
+        canvas.Save();
+        float cx = x + Document.LogoX * Px, cy = y + Document.LogoY * Py, scale = Document.LogoScale;
+        if (!ink.IsEmpty)
+            TrackLogo(SKRect.Create(cx + (ink.Left - x) * scale, cy + (ink.Top - y) * scale,
+                ink.Width * scale, ink.Height * scale), cx, cy, Px, Py, back, canvas);
+        canvas.Translate(cx, cy);
+        canvas.Scale(Document.LogoScale);
+        canvas.Translate(-x, -y);
+        draw();
+        canvas.Restore();
+    }
+
     internal void DrawFactionLogo(SKCanvas canvas, float x, float y, float size, bool elite)
     {
         string id = Default(Document.CardFactionLogo, "rhodes-default");
@@ -470,13 +519,20 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
         if (id == "rhodes-default")
         {
             if (elite)
-                Overlay(canvas, "elite-back-rhodes-default.png", SKRect.Create(x - size / 2, y - size / 2, size, size));
+            {
+                const string file = "elite-back-rhodes-default.png";
+                var target = SKRect.Create(x - size / 2, y - size / 2, size, size);
+                TrackLogo(PngInkRect(file, target), x, y, Px, Py, elite);
+                Overlay(canvas, file, target);
+            }
             else
             {
                 using var crest = Svg("card-logo-rhodes.svg", "#000000", width: 1984, height: 1276);
                 float w = 1984 * 1.38f * Px * Document.LogoScale;
                 float h = 1276 * 1.38f * Px * Document.LogoScale;
-                Raster.PaintBitmap(canvas, crest, SKRect.Create(x - w * (193.7f / 238.11f), y - h * (98.4f / 153.071f), w, h), paint);
+                var target = SKRect.Create(x - w * (193.7f / 238.11f), y - h * (98.4f / 153.071f), w, h);
+                TrackLogo(InkRect(crest, target, Asset("card-logo-rhodes.svg") + "|pass"), x, y, Px, Py, elite);
+                Raster.PaintBitmap(canvas, crest, target, paint);
             }
             return;
         }
@@ -495,7 +551,9 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
             float w = image.Width * fit, h = image.Height * fit;
             using var tint = elite && Document.LogoTintImage ? SKColorFilter.CreateBlendMode(SKColors.White, SKBlendMode.SrcIn) : null;
             paint.ColorFilter = tint;
-            Raster.PaintBitmap(canvas, image, SKRect.Create(x - w / 2, y - h / 2, w, h), paint);
+            var target = SKRect.Create(x - w / 2, y - h / 2, w, h);
+            TrackLogo(InkRect(image, target), x, y, Px, Py, elite);
+            Raster.PaintBitmap(canvas, image, target, paint);
             return;
         }
 
@@ -513,7 +571,9 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
             using var emblem = Svg(file, width: Math.Max(1, (int)MathF.Round(w)), height: Math.Max(1, (int)MathF.Round(h)));
             using var white = elite ? SKColorFilter.CreateBlendMode(SKColors.White, SKBlendMode.SrcIn) : null;
             paint.ColorFilter = white;
-            Raster.PaintBitmap(canvas, emblem, SKRect.Create(x - w / 2, y - h / 2, w, h), paint);
+            var target = SKRect.Create(x - w / 2, y - h / 2, w, h);
+            TrackLogo(InkRect(emblem, target), x, y, Px, Py, elite);
+            Raster.PaintBitmap(canvas, emblem, target, paint);
             break;
         }
     }

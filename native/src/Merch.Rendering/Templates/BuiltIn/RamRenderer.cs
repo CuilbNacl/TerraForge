@@ -77,6 +77,7 @@ internal static class RamRenderer
         });
 
         if (art.IsDragPreview) return art.CompletePreview([character], color, whiteArt);
+        bool hasBackImage = !doc.BackImageBytes.IsEmpty && doc.BackImageOpacity > 0;
         using var back = art.Surface(canvas =>
         {
             if (doc.HasPortrait)
@@ -86,12 +87,10 @@ internal static class RamRenderer
                 {
                     surface.DrawBitmap(mask, 0, 0);
                     art.VerticalGradient(surface, Color(art.Top), Color(art.Bottom), SKBlendMode.SrcIn);
-                    if (doc.BackImageBytes.IsEmpty || doc.BackImageOpacity <= 0)
+                    if (!hasBackImage)
                         return;
 
-                    using var imageOpacity = new SKPaint { Color = SKColors.White.WithAlpha(AlphaByte(doc.BackImageOpacity)) };
-                    using var secondary = art.Surface(layer => art.DrawPortraitImage(layer, doc.BackImageBytes,
-                        transform: (doc.BackImageScale, doc.BackImageX, doc.BackImageY), paint: imageOpacity));
+                    using var secondary = art.Surface(DrawBackImage);
                     using var luminosity = new SKPaint { BlendMode = SKBlendMode.Luminosity };
                     surface.DrawBitmap(secondary, 0, 0, luminosity);
                     using var clip = new SKPaint { BlendMode = SKBlendMode.DstIn };
@@ -100,6 +99,9 @@ internal static class RamRenderer
                 using var opacity = new SKPaint { Color = SKColors.White.WithAlpha(AlphaByte(doc.BackSilhouetteOpacity)) };
                 canvas.DrawBitmap(silhouette, 0, 0, opacity);
             }
+            else if (hasBackImage)
+                DrawBackImage(canvas);
+
             canvas.Save();
             canvas.ClipRect(SKRect.Create(BackBarWidth, art.Height));
             SvgTemplateRenderer.DrawCached(canvas, art.Asset("ai3.svg"), art.Width, art.Height, art.Top, art.Bottom, doc.LogoColor,
@@ -111,6 +113,13 @@ internal static class RamRenderer
         });
 
         return art.Complete(character, color, white ?? whiteArt, back, whiteX: Split, previewWhite: whiteArt);
+
+        void DrawBackImage(SKCanvas canvas)
+        {
+            using var opacity = new SKPaint { Color = SKColors.White.WithAlpha(AlphaByte(doc.BackImageOpacity)) };
+            art.DrawPortraitImage(canvas, doc.BackImageBytes,
+                transform: (doc.BackImageScale, doc.BackImageX, doc.BackImageY), paint: opacity);
+        }
 
         float Y(float point) => art.Height - point * sy;
 
@@ -153,7 +162,13 @@ internal static class RamRenderer
                     if (backSide)
                         canvas.Scale(-1, 1);
                     canvas.Translate(-1029, -cy);
-                    SvgTemplateRenderer.DrawCached(canvas, art.Asset("logo-arknights.svg"), art.Width, art.Height, art.Top, art.Bottom, doc.LogoColor);
+                    using (var logo = art.Svg("logo-arknights.svg", doc.LogoColor))
+                    {
+                        var ink = InkRect(logo, art.Bounds, art.Asset("logo-arknights.svg"));
+                        float left = backSide ? 1029 - ink.Right : ink.Left - 1029;
+                        TrackRam(SKRect.Create(left, ink.Top - cy, ink.Width, ink.Height), doc.LogoScale);
+                        canvas.DrawBitmap(logo, 0, 0);
+                    }
                     break;
                 case LogoMode.Image when !doc.CustomLogoBytes.IsEmpty:
                 {
@@ -165,16 +180,32 @@ internal static class RamRenderer
                     float w = fit * image.Width, h = fit * image.Height;
                     using var tint = doc.LogoTintImage ? SKColorFilter.CreateBlendMode(Color(doc.LogoColor), SKBlendMode.SrcIn) : null;
                     using var paint = new SKPaint { ColorFilter = tint };
-                    Raster.PaintBitmap(canvas, image, SKRect.Create(-w / 2, -h / 2, w, h), paint);
+                    var target = SKRect.Create(-w / 2, -h / 2, w, h);
+                    TrackRam(InkRect(image, target), 1);
+                    Raster.PaintBitmap(canvas, image, target, paint);
                     break;
                 }
                 case LogoMode.Text when !string.IsNullOrWhiteSpace(doc.LogoText):
                     canvas.RotateDegrees(90);
                     var run = art.Shape(doc.LogoText, 72 * doc.LogoScale, 700);
-                    art.Fonts.DrawShapedText(canvas, run, -run.Width / 2, art.Fonts.MiddleBaseline(run), Color(doc.LogoColor));
+                    float baseline = art.Fonts.MiddleBaseline(run);
+                    if (!art.IsDragPreview)
+                    {
+                        var bounds = art.Fonts.InkBounds(run);
+                        bounds.Offset(-run.Width / 2, baseline);
+                        TrackRam(bounds, 1);
+                    }
+                    art.Fonts.DrawShapedText(canvas, run, -run.Width / 2, baseline, Color(doc.LogoColor));
                     break;
             }
             canvas.Restore();
+
+            void TrackRam(SKRect local, float scale)
+            {
+                float x = cx + doc.LogoX, y = cy + doc.LogoY;
+                art.TrackLogo(SKRect.Create(x + local.Left * scale, y + local.Top * scale,
+                    local.Width * scale, local.Height * scale), x, y, 1, 1, backSide, rotation: true);
+            }
         }
     }
 

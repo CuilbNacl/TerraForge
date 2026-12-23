@@ -7,10 +7,13 @@ public readonly record struct MaskAnchor(float X, float Y, float InX, float InY,
 public sealed record PortraitMaskShape(PortraitMaskOperation Operation, bool Closed, IReadOnlyList<MaskAnchor> Points);
 
 public sealed record PortraitMask(IReadOnlyList<PortraitMaskShape> Shapes, bool StartOpaque = true,
-    bool Invert = false, float FeatherPx = 0);
+    bool Invert = false, float FeatherPx = 0, bool UseDefaultFrame = false);
 
 public static class PortraitPlacement
 {
+    public const float NameplateFrameLeft = 214f / 2117f;
+    public const float NameplateFrameRight = 875f / 2117f;
+
     public static (float X, float Y, float W, float H) ComputeRect(
         string templateId, int docW, int docH, int portraitW, int portraitH,
         float scaleFactor, float offsetX, float offsetY,

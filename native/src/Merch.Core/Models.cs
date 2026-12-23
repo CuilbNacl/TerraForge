@@ -165,6 +165,7 @@ public sealed record DocumentSnapshot(TemplateId TemplateId)
     public string? PortraitFilePath { get; init; }
     /// <summary>Monotonic revision ID used as an O(1) decode cache key instead of re-hashing giant byte buffers.</summary>
     public long PortraitRevision { get; init; }
+    public bool PortraitCanvasAligned { get; init; }
     /// <summary>Maximum long-edge decode size (0 = export cap 8192; interactive preview typically 2560).</summary>
     public int PortraitMaxDecodeEdge { get; init; }
     /// <summary>True when either in-memory bytes or a disk path is attached for the main portrait.</summary>
@@ -198,4 +199,5 @@ public sealed record RenderResult(TemplateDefinition Template, IReadOnlyList<Ren
     RgbaBuffer Preview, RenderDiagnostic? Diagnostic = null)
 {
     public RgbaBuffer? BackPreview { get; init; }
+    public IReadOnlyList<StageLogoGeometry> StageLogos { get; init; } = [];
 }

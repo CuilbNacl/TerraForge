@@ -12,6 +12,7 @@ using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.Styling;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Merch.Core;
 using Merch.Psd;
 using Merch.Rendering;
@@ -30,7 +31,10 @@ internal sealed class MainWindow : Window
         string PromoBgColor = "#282828",
         bool NameplateHasHole = true,
         float Pass2BgOpacity = 0.7f,
-        bool LightTheme = false);
+        bool LightTheme = false,
+        Dictionary<string, ImagePlacement>? LogoPlacements = null);
+
+    private readonly Dictionary<string, ImagePlacement> _logoPlacements;
 
     private static readonly (string Code, string Zh, string En)[] OperatorClasses =
     [
@@ -65,6 +69,7 @@ internal sealed class MainWindow : Window
     private readonly RenderService _renderer = new();
     private readonly DispatcherTimer _delay = new() { Interval = TimeSpan.FromMilliseconds(16) };
     private readonly DispatcherTimer _sandwichDelay = new() { Interval = TimeSpan.FromMilliseconds(220) };
+    private readonly DispatcherTimer _prefsDelay = new() { Interval = TimeSpan.FromMilliseconds(450) };
 
     private UiTheme _theme;
     private PreviewTab _activeTab = PreviewTab.Cards;
@@ -143,7 +148,10 @@ internal sealed class MainWindow : Window
     // Media dropzone buttons
     private readonly Button _importPortraitBtn = new();
     private readonly Button _importBgBtn = new();
-    private readonly Button _importBackImgBtn = new();
+    private readonly Button _clearBgBtn = new() { IsVisible = false };
+    private readonly Button _importBackImgBtn = new() { HorizontalAlignment = HorizontalAlignment.Stretch,
+        HorizontalContentAlignment = HorizontalAlignment.Center, Background = Brushes.Transparent,
+        BorderThickness = new Thickness(0), Padding = new Thickness(8, 12), FontSize = 11.5 };
     private readonly Button _importCustomLogoBtn = new();
     private readonly Button _clearPortraitBtn = new();
     private readonly Button _removeAkmtBtn = new() { IsVisible = false };
@@ -267,6 +275,7 @@ internal sealed class MainWindow : Window
     private float _portraitScaleY = 1f;
     private bool _portraitFlipH;
     private bool _portraitFlipV;
+    private long? _canvasAlignedPortraitRevision;
     private int _portraitNatW;
     private int _portraitNatH;
     private string? _portraitFilePath;
@@ -276,13 +285,16 @@ internal sealed class MainWindow : Window
     private WriteableBitmap? _dragUnderlayBmp, _dragOverlayBmp, _dragMaskBmp;
     private PreviewPortraitPlacement? _dragPlacement;
     private (float Scale, float X, float Y)? _dragBackgroundPlacement;
+    private Bitmap? _dragLinkedBackgroundBmp;
+    private Bitmap? _dragLinkedBackgroundMaskBmp;
     private (long Revision, bool Levels, int Black, int White, float Gamma)? _dragProxyKey;
     private IBrush? _dragMaskBrush;
     private bool _dragLayersCurrent;
     private int _sandwichRevision;
     private bool _sandwichBusy;
-    private (Rect Front, Rect Back, bool HasBack, bool ShowBox, bool ShowRulers, double Px, double Py, double Pw, double Ph, double Rot, double Zoom) _lastOverlayState;
-    private bool IsPortraitGesture => _activeHandle is not (TransformHandle.None or TransformHandle.GuideH or TransformHandle.GuideV);
+    private (Rect Front, Rect Back, bool HasBack, bool ShowBox, bool ShowRulers, double Px, double Py, double Pw, double Ph, double Rot, double Zoom, bool OnBack, bool Rotation) _lastOverlayState;
+    private bool IsPortraitGesture => IsTransformGesture && _stageSelection == StageSelection.FrontPortrait;
+    private bool IsTransformGesture => _activeHandle is not (TransformHandle.None or TransformHandle.GuideH or TransformHandle.GuideV);
     private StackPanel _frontLabelRow = null!;
     private bool HasActivePortrait => _portraitBytes.Length > 0 || !string.IsNullOrWhiteSpace(_portraitFilePath);
     private readonly CheckBox _alphaLevels = new() { IsChecked = false };
@@ -292,16 +304,24 @@ internal sealed class MainWindow : Window
     private readonly Button _alphaResetBtn = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     private StackPanel _alphaParamsBox = null!;
     private string? _skinpassBgFileName;
+    private string? _skinpassBackFileName;
     private Border _skinpassFrontDropHost = null!;
     private Border _skinpassBgDropHost = null!;
+    private Border _skinpassBackDropHost = null!;
     private readonly Button _skinpassFrontDropBtn = new() { HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(8, 12), FontSize = 11.5 };
     private readonly Button _skinpassBgDropBtn = new() { HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(8, 12), FontSize = 11.5 };
     private readonly Button _skinpassClearBgBtn = new() { IsVisible = false };
+    private readonly Button _skinpassClearFrontBtn = new() { IsVisible = false };
+    private readonly Button _skinpassImportBackBtn = new() { HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(8, 12), FontSize = 11.5 };
+    private readonly Button _clearBackImgBtn = new() { IsVisible = false };
+    private readonly Button _skinpassClearBackBtn = new() { IsVisible = false };
+    private readonly Button _skinpassImportLogoBtn = new();
     private readonly Button _skinpassResetBtn = new();
     private readonly Button _skinpassCutoutBtn = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly TextBlock _skinpassHelpText = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap, LineHeight = 16 };
     private readonly TextBlock _skinpassFrontTitle = new() { FontSize = 11.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _skinpassBgTitle = new() { FontSize = 11.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _skinpassBackTitle = new() { FontSize = 11.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
     private readonly Slider _backImgScale = new() { Minimum = 0.2, Maximum = 3.0, Value = 1.0 };
     private readonly TextBox _backImgX = new() { Text = "0", MaxLength = 10 };
     private readonly TextBox _backImgY = new() { Text = "0", MaxLength = 10 };
@@ -368,7 +388,23 @@ internal sealed class MainWindow : Window
     private readonly Button _zoomOutBtn = new() { Content = "−", Focusable = false };
     private readonly Button _zoomInBtn = new() { Content = "+", Focusable = false };
     private readonly Border _modePillsBox = new() { CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Padding = new Thickness(2) };
-    private bool _portraitSelected;
+    private readonly Button _modeBackBtn = new() { Focusable = false, IsVisible = false };
+    private readonly Button _modeLogoBtn = new() { Focusable = false, IsVisible = false };
+    private StageSelection _stageSelection;
+    private bool _logoOnBack;
+    private bool _guideOnBack;
+    private IReadOnlyList<StageLogoGeometry> _stageLogos = [];
+    private StageTransformBounds? _stageBounds;
+    private byte[]? _backDimensionsSource;
+    private int _backWidth, _backHeight;
+    private Point _dragStartDocCenter;
+    private Point _dragPivotDoc;
+    private Point _dragHandleDoc;
+    private double _dragOffsetScaleX, _dragOffsetScaleY;
+    private Border _genericBackDropHost = null!;
+    private StackPanel _genericBackUpload = null!;
+    private readonly TextBlock _genericBackTitle = new() { VerticalAlignment = VerticalAlignment.Center };
+    private int _backImportRevision;
 
     // Unified fixed-space viewport gesture state
     private bool _panningStage;
@@ -383,6 +419,8 @@ internal sealed class MainWindow : Window
     private double _dragStartAngleRad;
     private double _dragStartDist;
     private bool _dragMoved;
+    private int _dragStartRevision;
+    private IPointer? _stagePointer;
     private DateTime _lastGuideClickUtc;
     private GuideLine? _lastGuideClickTarget;
     private string? _activeTemplateId;
@@ -419,6 +457,7 @@ internal sealed class MainWindow : Window
         _gradientSwatches.Load(paths.UserData);
 
         var prefs = LoadPrefs();
+        _logoPlacements = prefs.LogoPlacements ?? new();
         _english = prefs.English;
         _lightTheme = prefs.LightTheme;
         _theme = new UiTheme(_lightTheme);
@@ -618,6 +657,7 @@ internal sealed class MainWindow : Window
 
         _skinpassFrontDropHost = _theme.MakeDropzoneButtonHost(_skinpassFrontDropBtn);
         _skinpassBgDropHost = _theme.MakeDropzoneButtonHost(_skinpassBgDropBtn);
+        _skinpassBackDropHost = _theme.MakeDropzoneButtonHost(_skinpassImportBackBtn, dashed: true);
         var spFrontHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 4) };
         spFrontHeader.Children.Add(_skinpassFrontTitle);
         Grid.SetColumn(_skinpassResetBtn, 1);
@@ -626,6 +666,10 @@ internal sealed class MainWindow : Window
         spBgHeader.Children.Add(_skinpassBgTitle);
         Grid.SetColumn(_skinpassClearBgBtn, 1);
         spBgHeader.Children.Add(_skinpassClearBgBtn);
+        var spBackHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 4, 0, 4) };
+        spBackHeader.Children.Add(_skinpassBackTitle);
+        Grid.SetColumn(_skinpassClearBackBtn, 1);
+        spBackHeader.Children.Add(_skinpassClearBackBtn);
         _skinpassUploadBox = new StackPanel
         {
             Spacing = 6,
@@ -634,9 +678,14 @@ internal sealed class MainWindow : Window
             {
                 spFrontHeader,
                 _skinpassFrontDropHost,
+                _skinpassClearFrontBtn,
                 spBgHeader,
                 _skinpassBgDropHost,
+                spBackHeader,
+                _skinpassBackDropHost,
                 _skinpassHelpText,
+                new WrapPanel { ItemSpacing = 6, LineSpacing = 6,
+                    Children = { _skinpassImportLogoBtn } },
                 _skinpassCutoutBtn
             }
         };
@@ -679,16 +728,22 @@ internal sealed class MainWindow : Window
         WireFileDragDrop(_portraitDropHost);
         WireFileDragDrop(_skinpassFrontDropHost);
         WireSkinpassBgDragDrop(_skinpassBgDropHost);
+        WireBackDragDrop(_skinpassBackDropHost);
+        WireBackDragDrop(_genericBackDropHost);
 
         // Tunnel Space/Esc smartly: never steal Space from buttons/inputs/other tabs, never steal Esc from TextBox edits!
         AddHandler(KeyDownEvent, (_, e) =>
         {
             var focused = FocusManager?.GetFocusedElement();
-            if (e.Key == Key.Escape && _portraitSelected && focused is not TextBox)
+            if (_activeTab == PreviewTab.Cutout)
             {
-                _portraitSelected = false;
-                UpdateModePillsStyle();
-                SyncOverlay();
+                if (!IsCutoutInputFocused(focused)) e.Handled = _activeCutoutView?.HandleKeyDown(e) == true;
+                return;
+            }
+            if (e.Key == Key.Escape && _activeTab == PreviewTab.Cards && _stageSelection != StageSelection.None)
+            {
+                _stagePointer?.Capture(null);
+                SelectStage(StageSelection.None);
                 e.Handled = true;
                 return;
             }
@@ -702,16 +757,35 @@ internal sealed class MainWindow : Window
         }, global::Avalonia.Interactivity.RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, (_, e) =>
         {
+            if (_activeTab == PreviewTab.Cutout)
+            {
+                bool handled = _activeCutoutView?.HandleKeyUp(e) == true;
+                if (!IsCutoutInputFocused(FocusManager?.GetFocusedElement())) e.Handled = handled;
+                return;
+            }
             if (e.Key == Key.Space)
             {
                 _spacePressed = false;
                 if (!_panningStage) _stageOuter.Cursor = Cursor.Default;
             }
         }, global::Avalonia.Interactivity.RoutingStrategies.Tunnel);
-        Deactivated += (_, _) => { _spacePressed = false; _panningStage = false; _activeHandle = TransformHandle.None; _stageOuter.Cursor = Cursor.Default; };
+        Deactivated += (_, _) =>
+        {
+            _activeCutoutView?.Deactivate();
+            _spacePressed = false;
+            _stagePointer?.Capture(null);
+            _stageOuter.Cursor = Cursor.Default;
+        };
 
-        _modeCanvasBtn.Click += (_, _) => { _portraitSelected = false; UpdateModePillsStyle(); SyncOverlay(); };
-        _modeFrontBtn.Click += (_, _) => { if (HasActivePortrait) { _portraitSelected = true; UpdateModePillsStyle(); SyncOverlay(); } };
+        _modeCanvasBtn.Click += (_, _) => SelectStage(StageSelection.None);
+        _modeFrontBtn.Click += (_, _) => SelectStage(StageSelection.FrontPortrait);
+        _modeBackBtn.Click += (_, _) => SelectStage(StageSelection.BackPortrait);
+        _modeLogoBtn.Click += (_, _) =>
+        {
+            if (!_stageLogos.Any(logo => logo.Bounds.OnBackCard == _logoOnBack))
+                _logoOnBack = _stageLogos.FirstOrDefault().Bounds.OnBackCard;
+            SelectStage(StageSelection.Logo);
+        };
         _modeRulerBtn.Click += (_, _) =>
         {
             _overlay.ShowRulers = !_overlay.ShowRulers;
@@ -738,13 +812,15 @@ internal sealed class MainWindow : Window
             _delay.Stop();
             await RefreshAsync();
         };
+        _prefsDelay.Tick += (_, _) => SavePrefs();
 
         _langBtn.Click += (_, _) => { _english = !_english; ApplyLanguage(); SavePrefs(); };
         _themeBtn.Click += (_, _) => { _lightTheme = !_lightTheme; _theme = new UiTheme(_lightTheme); ApplyTheme(); ApplyLanguage(); SavePrefs(); };
         _importPortraitBtn.Click += async (_, _) => await PickPortraitOrPsdAsync();
         _skinpassFrontDropBtn.Click += async (_, _) => await PickPortraitOrPsdAsync();
         _skinpassBgDropBtn.Click += async (_, _) => await PickBgOrPsdAsync();
-        _skinpassClearBgBtn.Click += (_, _) => { _bgBytes = []; _skinpassBgFileName = null; UpdatePortraitLabels(); Schedule(); };
+        foreach (var button in new[] { _clearBgBtn, _skinpassClearBgBtn })
+            button.Click += (_, _) => { _bgBytes = []; _skinpassBgFileName = null; UpdatePortraitLabels(); Schedule(); };
         _skinpassResetBtn.Click += (_, _) => _resetPortraitBtn.RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         _skinpassCutoutBtn.Click += (_, _) => SwitchTab(PreviewTab.Cutout);
         _alphaResetBtn.Click += (_, _) =>
@@ -757,9 +833,36 @@ internal sealed class MainWindow : Window
             Schedule();
         };
         _importBgBtn.Click += async (_, _) => await PickImageAsync(bytes => { _bgBytes = bytes; }, en => I18n.T(en, "选择背景图", "Pick Background"), (en, fn) => I18n.T(en, $"已加载背景：{fn}", $"Loaded background: {fn}"));
-        _importBackImgBtn.Click += async (_, _) => await PickImageAsync(bytes => { _backImgBytes = bytes; }, en => I18n.T(en, "选择背面图", "Pick Back Image"), (en, fn) => I18n.T(en, $"已加载背面图：{fn}", $"Loaded back image: {fn}"));
-        _importCustomLogoBtn.Click += async (_, _) => await PickImageAsync(bytes => { _customLogoBytes = bytes; }, en => I18n.T(en, "选择自定义 Logo", "Pick Custom Logo"), (en, fn) => I18n.T(en, $"已加载 Logo：{fn}", $"Loaded logo: {fn}"));
-        _clearPortraitBtn.Click += (_, _) => { _importRevision++; _portraitBytes = []; _portraitFilePath = null; _portraitAssetRev++; _portraitNatW = _portraitNatH = 0; ClearPortraitProxy(); _portraitSelected = false; _bgBytes = []; _skinpassBgFileName = null; _backImgBytes = []; _portraitMask = null; UpdateModePillsStyle(); UpdatePortraitLabels(); SyncOverlay(); Schedule(); };
+        foreach (var button in new[] { _importBackImgBtn, _skinpassImportBackBtn })
+            button.Click += async (_, _) =>
+            {
+                var template = _selectedTemplate;
+                var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+                {
+                    Title = I18n.T(_english, "选择背面立绘", "Pick Back Portrait"),
+                    AllowMultiple = false,
+                    FileTypeFilter = [new FilePickerFileType("Image") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.psd"] }]
+                });
+                if (template == _selectedTemplate && files.FirstOrDefault()?.TryGetLocalPath() is { } path)
+                    await HandleDroppedBackImageAsync(path);
+            };
+        foreach (var button in new[] { _clearBackImgBtn, _skinpassClearBackBtn })
+            button.Click += (_, _) => { _backImportRevision++; _backImgBytes = []; _skinpassBackFileName = null; UpdatePortraitLabels(); Schedule(); };
+        foreach (var button in new[] { _importCustomLogoBtn, _skinpassImportLogoBtn })
+            button.Click += async (_, _) => await PickImageAsync(bytes =>
+            {
+                _customLogoBytes = bytes;
+                switch (_selectedTemplate?.Id)
+                {
+                    case "ram": _logoMode.SelectedIndex = (int)LogoMode.Image; break;
+                    case "hangtag":
+                    case "skinpass": SelectChoice(_brandSelect, "custom"); break;
+                    default: SelectChoice(_factionSelect, "custom"); break;
+                }
+            }, en => I18n.T(en, "选择自定义 Logo", "Pick Custom Logo"),
+                (en, fn) => I18n.T(en, $"已加载 Logo：{fn}", $"Loaded logo: {fn}"), allowSvg: true);
+        _clearPortraitBtn.Click += (_, _) => ClearFrontPortrait();
+        _skinpassClearFrontBtn.Click += (_, _) => ClearFrontPortrait();
         _importAkmtPillBtn.Click += async (_, _) => await ImportAkmtAsync();
         _removeAkmtBtn.Click += (_, _) => RemoveSelectedAkmt();
         _libraryBtn.Click += async (_, _) => await OpenLibraryAsync();
@@ -813,9 +916,45 @@ internal sealed class MainWindow : Window
         };
     }
 
+    private static bool IsCutoutInputFocused(IInputElement? focused) =>
+        focused is Control control && (control is TextBox or ComboBox
+            || control.GetVisualAncestors().Any(ancestor => ancestor is TextBox or ComboBox));
+
+    private static bool SupportsBackgroundLayer(string id) => id is "pass2" or "endfield" or "as25" or "skinpass";
+
+    private void UpdateCutoutTransform(float? scale, float? x, float? y, bool resetExtra = false)
+    {
+        bool previous = _suppressSchedule;
+        _suppressSchedule = true;
+        try
+        {
+            if (scale.HasValue) _portraitScale.Value = scale.Value;
+            if (x.HasValue) _portraitX.Text = x.Value.ToString("R", CultureInfo.InvariantCulture);
+            if (y.HasValue) _portraitY.Text = y.Value.ToString("R", CultureInfo.InvariantCulture);
+            if (resetExtra)
+            {
+                _portraitScaleX = _portraitScaleY = 1;
+                _portraitRotSlider.Value = 0;
+                _portraitFlipH = _portraitFlipV = false;
+                _alphaLevels.IsChecked = false;
+                UpdateFlipButtonsStyle();
+            }
+        }
+        finally { _suppressSchedule = previous; }
+    }
+
+    private int _cutoutRevision;
+
     private void SwitchTab(PreviewTab tab)
     {
         if (tab == PreviewTab.Cutout && !SupportsPenCutout(_selectedTemplate)) return;
+        int cutoutRevision = ++_cutoutRevision;
+        if (tab != PreviewTab.Cutout && _activeCutoutView is { } oldCutout)
+        {
+            _activeCutoutView = null;
+            _cutoutHost.Children.Clear();
+            oldCutout.DisposePortrait();
+        }
         _activeTab = tab;
         _cardsHost.IsVisible = tab == PreviewTab.Cards;
         _promoView.IsVisible = tab == PreviewTab.Promo;
@@ -848,30 +987,71 @@ internal sealed class MainWindow : Window
                 _layersView.SetResult(_result);
         }
         else if (tab == PreviewTab.Cutout && _selectedTemplate is { } ct)
-        {
-            _activeCutoutView?.DisposePortrait();
-            _ = float.TryParse(_portraitX.Text, out float px);
-            _ = float.TryParse(_portraitY.Text, out float py);
-            var view = new CutoutStudioView(
-                ct.Id, ct.Width, ct.Height, _portraitBytes, _portraitMask, _english,
-                portraitScale: (float)_portraitScale.Value, portraitX: px, portraitY: py,
-                alphaLevelsEnabled: _alphaLevels.IsChecked == true,
-                alphaBlack: (int)_alphaBlack.Value, alphaWhite: Math.Max((int)_alphaBlack.Value + 1, (int)_alphaWhite.Value), alphaGamma: (float)_alphaGamma.Value,
-                portraitFilePath: _portraitFilePath);
-            view.MaskApplied += mask =>
-            {
-                _portraitMask = mask;
-                SwitchTab(PreviewTab.Cards);
-                Schedule();
-            };
-            _activeCutoutView = view;
-            _cutoutHost.Children.Clear();
-            _cutoutHost.Children.Add(view);
-        }
+            _ = OpenCutoutAsync(ct, BuildSnapshot(ct), cutoutRevision);
 
         UpdateTabButtonsStyle();
         if (tab == PreviewTab.Cards) _stageOuter.Focus();
         else if (tab == PreviewTab.Acrylic3D) _acrylic3DView.Focus();
+    }
+
+    private async Task OpenCutoutAsync(TemplateDefinition template, DocumentSnapshot snapshot, int revision)
+    {
+        _activeCutoutView?.DisposePortrait();
+        _activeCutoutView = null;
+        _cutoutHost.Children.Clear();
+        try
+        {
+            var external = template.Id.StartsWith("ext:", StringComparison.OrdinalIgnoreCase)
+                ? _akmtStore.TryGet(template.Id) : null;
+            var reference = await Task.Run(() =>
+            {
+                using var renderer = new RenderService();
+                return renderer.RenderCutoutReference(snapshot, _assets, _library, external);
+            });
+            if (_closed || revision != _cutoutRevision || template.Id != _selectedTemplate?.Id) return;
+            var view = new CutoutStudioView(template.Id, template.Width, template.Height, snapshot, _english,
+                reference, _theme, SupportsBackgroundLayer(template.Id),
+                en => en ? template.EnglishName : template.ChineseName, StorageProvider, SetStatus);
+            view.MaskApplied += (mask, scale, x, y) =>
+            {
+                _portraitMask = mask;
+                UpdateCutoutTransform(scale, x, y);
+                ClearDragLayers();
+                SwitchTab(PreviewTab.Cards);
+                Schedule();
+            };
+            view.CutoutBakedApplied += (character, background, name, includeBackground) =>
+            {
+                _importRevision++;
+                _portraitBytes = character;
+                _portraitFilePath = null;
+                _portraitMask = null;
+                _portraitNatW = template.Width;
+                _portraitNatH = template.Height;
+                _canvasAlignedPortraitRevision = ++_portraitAssetRev;
+                _stageSelection = StageSelection.FrontPortrait;
+                if (includeBackground && background is not null)
+                {
+                    _bgBytes = background;
+                    _skinpassBgFileName = name;
+                }
+                UpdateCutoutTransform(1f, 0f, 0f, resetExtra: true);
+                ClearPortraitProxy();
+                ClearDragLayers();
+                SwitchTab(PreviewTab.Cards);
+                UpdatePortraitLabels();
+                SetStatus(en => I18n.T(en, $"已应用抠图：{name}", $"Applied cutout: {name}"));
+                Schedule();
+            };
+            _activeCutoutView = view;
+            _cutoutHost.Children.Add(view);
+        }
+        catch (Exception ex)
+        {
+            if (_closed || revision != _cutoutRevision) return;
+            SwitchTab(PreviewTab.Cards);
+            SetStatus(en => I18n.T(en, $"无法打开钢笔蒙版：{ex.Message}", $"Unable to open pen mask: {ex.Message}"));
+        }
     }
 
     private void UpdateTabButtonsStyle()
@@ -930,11 +1110,17 @@ internal sealed class MainWindow : Window
             Children =
             {
                 _portraitDropHost,
-                TwoCol(_importBgBtn, _importBackImgBtn),
-                TwoCol(_importCustomLogoBtn, _clearPortraitBtn),
+                new WrapPanel { ItemSpacing = 6, LineSpacing = 6,
+                    Children = { _importBgBtn, _clearBgBtn, _importCustomLogoBtn, _clearPortraitBtn } },
                 _removeAkmtBtn
             }
         };
+        _genericBackDropHost = _theme.MakeDropzoneButtonHost(_importBackImgBtn, dashed: true);
+        var backHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 4, 0, 4) };
+        backHeader.Children.Add(_genericBackTitle);
+        Grid.SetColumn(_clearBackImgBtn, 1);
+        backHeader.Children.Add(_clearBackImgBtn);
+        _genericBackUpload = new StackPanel { Spacing = 6, Children = { backHeader, _genericBackDropHost } };
         _genericActionButtons = TwoCol(_resetPortraitBtn, _cutoutSideBtn);
         var mediaBody = new StackPanel
         {
@@ -950,6 +1136,7 @@ internal sealed class MainWindow : Window
                 _genericActionButtons,
                 _alphaLevels,
                 _alphaParamsBox,
+                _genericBackUpload,
                 _backImgOpacityField,
                 _backImgTransformSection,
                 _backSilSection
@@ -1035,11 +1222,11 @@ internal sealed class MainWindow : Window
             LineSpacing = 4,
             Children = { _tabCardsBtn, _tabPromoBtn, _tab3dBtn, _tabLayersBtn, _tabCutoutBtn }
         };
-        _modePillsBox.Child = new StackPanel
+        _modePillsBox.Child = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 2,
-            Children = { _modeCanvasBtn, _modeFrontBtn, _modeRulerBtn, _modeClearGuidesBtn }
+            ItemSpacing = 2,
+            Children = { _modeCanvasBtn, _modeFrontBtn, _modeBackBtn, _modeLogoBtn, _modeRulerBtn, _modeClearGuidesBtn }
         };
         _zoomPill = new Border { CornerRadius = new CornerRadius(5), BorderThickness = new Thickness(1), Padding = new Thickness(7, 3), VerticalAlignment = VerticalAlignment.Center, Child = _zoomReadout };
         var zoomControls = new StackPanel
@@ -1239,6 +1426,81 @@ internal sealed class MainWindow : Window
         });
     }
 
+    private void WireBackDragDrop(Border target)
+    {
+        DragDrop.SetAllowDrop(target, true);
+        target.AddHandler(DragDrop.DragOverEvent, (_, e) =>
+        {
+            var first = e.DataTransfer.TryGetFiles()?.FirstOrDefault();
+            string? local = first?.TryGetLocalPath();
+            string ext = string.IsNullOrWhiteSpace(local) ? "" : Path.GetExtension(local).ToLowerInvariant();
+            bool valid = ext is ".png" or ".jpg" or ".jpeg" or ".webp" or ".psd";
+            e.DragEffects = valid ? DragDropEffects.Copy : DragDropEffects.None;
+            if (valid)
+            {
+                target.BorderBrush = _theme.Accent;
+                target.Background = _theme.AccentTint;
+            }
+            e.Handled = true;
+        });
+        target.AddHandler(DragDrop.DragLeaveEvent, (_, _) =>
+        {
+            target.BorderBrush = _theme.DropzoneBorder;
+            target.Background = _theme.DropzoneBg;
+        });
+        target.AddHandler(DragDrop.DropEvent, async (_, e) =>
+        {
+            target.BorderBrush = _theme.DropzoneBorder;
+            target.Background = _theme.DropzoneBg;
+            var first = e.DataTransfer.TryGetFiles()?.FirstOrDefault();
+            string? local = first?.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(local)) await HandleDroppedBackImageAsync(local);
+            e.Handled = true;
+        });
+    }
+
+    private async Task HandleDroppedBackImageAsync(string path)
+    {
+        if (!SupportsBackImage(_selectedTemplate?.Id)) return;
+        int revision = ++_backImportRevision;
+        try
+        {
+            string ext = Path.GetExtension(path).ToLowerInvariant();
+            byte[] bytes;
+            if (ext == ".psd")
+            {
+                bytes = await Task.Run(() =>
+                {
+                    using var fs = File.OpenRead(path);
+                    var flat = PsdReader.ReadFlattened(fs);
+                    using var img = SkiaSharp.SKImage.FromPixelCopy(
+                        new SkiaSharp.SKImageInfo(flat.Width, flat.Height, SkiaSharp.SKColorType.Rgba8888, SkiaSharp.SKAlphaType.Unpremul), flat.Pixels);
+                    using var encoded = img.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+                    return encoded.ToArray();
+                });
+            }
+            else if (ext is ".png" or ".jpg" or ".jpeg" or ".webp")
+            {
+                bytes = await File.ReadAllBytesAsync(path);
+            }
+            else return;
+            if (_closed || revision != _backImportRevision) return;
+            using var stream = new SkiaSharp.SKMemoryStream(bytes);
+            using var codec = SkiaSharp.SKCodec.Create(stream);
+            if (codec is null) throw new InvalidDataException("Invalid image.");
+            _backImgBytes = bytes;
+            string fn = Path.GetFileName(path);
+            _skinpassBackFileName = fn;
+            UpdatePortraitLabels();
+            SetStatus(en => I18n.T(en, $"已加载背面图：{fn}", $"Loaded back image: {fn}"));
+            Schedule();
+        }
+        catch (Exception ex)
+        {
+            SetStatus(en => I18n.T(en, $"背面图加载失败：{ex.Message}", $"Failed to load back image: {ex.Message}"));
+        }
+    }
+
     private void WireFileDragDrop(Control target)
     {
         DragDrop.SetAllowDrop(target, true);
@@ -1295,7 +1557,7 @@ internal sealed class MainWindow : Window
                 _panStartX = _stagePanTransform.X;
                 _panStartY = _stagePanTransform.Y;
                 _stageOuter.Cursor = new Cursor(StandardCursorType.SizeAll);
-                e.Pointer.Capture(_stageOuter);
+                CaptureStagePointer(e.Pointer);
                 e.Handled = true;
                 return;
             }
@@ -1307,13 +1569,14 @@ internal sealed class MainWindow : Window
             if (handle == TransformHandle.RulerTop || handle == TransformHandle.RulerLeft)
             {
                 bool horiz = handle == TransformHandle.RulerTop;
-                var docPt = _overlay.ViewToDoc(vp);
+                _guideOnBack = _overlay.IsOnBack(vp);
+                var docPt = _overlay.ViewToDoc(vp, _guideOnBack);
                 var ng = new GuideLine(horiz, horiz ? docPt.Y : docPt.X);
                 _overlay.Guides.Add(ng);
                 _modeClearGuidesBtn.IsVisible = true;
                 _activeHandle = horiz ? TransformHandle.GuideH : TransformHandle.GuideV;
                 _activeGuide = ng;
-                e.Pointer.Capture(_stageOuter);
+                CaptureStagePointer(e.Pointer);
                 e.Handled = true;
                 SyncOverlay();
                 return;
@@ -1334,50 +1597,69 @@ internal sealed class MainWindow : Window
                 _lastGuideClickUtc = now;
                 _activeHandle = handle;
                 _activeGuide = guide;
-                e.Pointer.Capture(_stageOuter);
+                _guideOnBack = _overlay.IsOnBack(vp);
+                CaptureStagePointer(e.Pointer);
                 e.Handled = true;
                 return;
             }
 
-            if (_portraitSelected && handle != TransformHandle.None && HasActivePortrait && _selectedTemplate is not null)
+            bool onBack = _overlay.HasBackCard && _overlay.BackCardRect.Contains(vp);
+            bool onFront = _overlay.FrontCardRect.Contains(vp);
+            var hitLogo = (onBack || onFront) && HitsLogo(vp, onBack);
+            bool onOtherCard = (onBack || onFront) && _stageBounds is { } current && current.OnBackCard != onBack;
+            if (handle == TransformHandle.Body && (onOtherCard || hitLogo && _stageSelection != StageSelection.Logo))
+                handle = TransformHandle.None;
+
+            if (handle == TransformHandle.None)
             {
-                _activeHandle = handle;
-                _dragStartUi = vp;
-                _dragMoved = false;
-                _ = double.TryParse(_portraitX.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out _dragStartX);
-                _ = double.TryParse(_portraitY.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out _dragStartY);
-                _dragStartScale = _portraitScale.Value;
-                _dragStartScaleX = _portraitScaleX;
-                _dragStartScaleY = _portraitScaleY;
-                _dragStartRot = _portraitRotSlider.Value;
-                _dragStartW = _overlay.PortraitDocW;
-                _dragStartH = _overlay.PortraitDocH;
-                var (_, _, center, _, _, _) = _overlay.GetBoxPoints();
-                _dragCenterViewX = center.X;
-                _dragCenterViewY = center.Y;
-                _dragStartAngleRad = Math.Atan2(vp.Y - center.Y, vp.X - center.X);
-                _dragStartDist = Math.Max(4, Math.Sqrt((vp.X - center.X) * (vp.X - center.X) + (vp.Y - center.Y) * (vp.Y - center.Y)));
-                if (_portraitProxyBmp is null || !_dragLayersCurrent)
-                    _ = PrepareDragPreviewAsync(BuildSnapshot(_selectedTemplate), _revision);
-                e.Pointer.Capture(_stageOuter);
-                e.Handled = true;
+                if (hitLogo) _logoOnBack = onBack;
+                SelectStage(hitLogo ? StageSelection.Logo :
+                    onBack && HasBackImage ? StageSelection.BackPortrait :
+                    onFront && HasActivePortrait ? StageSelection.FrontPortrait : StageSelection.None);
+                e.Handled = onFront || onBack;
                 return;
             }
 
-            // Clicking on front card selects portrait; clicking empty stage deselects
-            if (_overlay.FrontCardRect.Contains(vp) && HasActivePortrait)
+            if (_stageBounds is not { } bounds || _selectedTemplate is null) return;
+            _activeHandle = handle;
+            _dragStartUi = vp;
+            _dragMoved = false;
+            _dragStartRevision = _revision;
+            var (x, y, scale) = StageFields();
+            _dragStartX = StageOffset(x);
+            _dragStartY = StageOffset(y);
+            _dragStartScale = scale.Value;
+            _dragStartScaleX = _portraitScaleX;
+            _dragStartScaleY = _portraitScaleY;
+            _dragStartRot = _overlay.PortraitRotationDeg;
+            _dragStartW = bounds.Width;
+            _dragStartH = bounds.Height;
+            _dragOffsetScaleX = bounds.OffsetScaleX;
+            _dragOffsetScaleY = bounds.OffsetScaleY;
+            var (_, _, center, _, _, _) = _overlay.GetBoxPoints();
+            _dragStartDocCenter = _overlay.ViewToDoc(center, bounds.OnBackCard);
+            _dragPivotDoc = _dragStartDocCenter;
+            if (_stageSelection == StageSelection.Logo && GetLogoGeometry(_logoOnBack) is { } logo)
+                _dragPivotDoc = new Point(logo.PivotX + _dragStartX * bounds.OffsetScaleX,
+                    logo.PivotY + _dragStartY * bounds.OffsetScaleY);
+            if (IsPortraitGesture && handle != TransformHandle.Rotate)
             {
-                _portraitSelected = true;
-                UpdateModePillsStyle();
-                SyncOverlay();
-                e.Handled = true;
+                var placement = GetFrontPlacement(_selectedTemplate);
+                bool bottom = placement.Bottom || placement.PortraitBox is null &&
+                    (placement.TemplateId == "elite" || placement.TemplateId.StartsWith("ext:", StringComparison.Ordinal));
+                if (bottom)
+                    _dragPivotDoc = _dragPivotDoc.WithY(_dragPivotDoc.Y + bounds.Height / (2 * Math.Max(.05, _portraitScaleY)));
             }
-            else if (_portraitSelected)
-            {
-                _portraitSelected = false;
-                UpdateModePillsStyle();
-                SyncOverlay();
-            }
+            var pivotView = _overlay.DocToView(_dragPivotDoc.X, _dragPivotDoc.Y, bounds.OnBackCard);
+            _dragCenterViewX = pivotView.X;
+            _dragCenterViewY = pivotView.Y;
+            _dragStartAngleRad = Math.Atan2(vp.Y - pivotView.Y, vp.X - pivotView.X);
+            _dragStartDist = Math.Max(4, Math.Sqrt((vp.X - pivotView.X) * (vp.X - pivotView.X) + (vp.Y - pivotView.Y) * (vp.Y - pivotView.Y)));
+            _dragHandleDoc = GetDragHandleDocumentPoint(bounds.OnBackCard);
+            if (IsPortraitGesture && (_portraitProxyBmp is null || !_dragLayersCurrent))
+                _ = PrepareDragPreviewAsync(BuildSnapshot(_selectedTemplate), _revision);
+            CaptureStagePointer(e.Pointer);
+            e.Handled = true;
         };
 
         _stageOuter.PointerMoved += (_, e) =>
@@ -1394,54 +1676,56 @@ internal sealed class MainWindow : Window
 
             if (_activeHandle is TransformHandle.GuideH or TransformHandle.GuideV && _activeGuide is not null)
             {
-                var dp = _overlay.ViewToDoc(vp);
+                var dp = _overlay.ViewToDoc(vp, _guideOnBack);
                 _activeGuide.DocPos = _activeHandle == TransformHandle.GuideH ? dp.Y : dp.X;
                 SyncOverlay();
                 e.Handled = true;
                 return;
             }
 
-            if (_activeHandle != TransformHandle.None && _portraitSelected && _overlay.FrontCardRect.Width > 1)
+            if (IsTransformGesture && _stageBounds is { } bounds && _overlay.TransformCardRect.Width > 1)
             {
                 if (!_dragMoved)
                     _revision++;
                 _dragMoved = true;
                 bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
-                double pxPerDocX = _overlay.FrontCardRect.Width / Math.Max(1, _overlay.DocW);
-                double pxPerDocY = _overlay.FrontCardRect.Height / Math.Max(1, _overlay.DocH);
+                double pxPerDocX = _overlay.TransformCardRect.Width / Math.Max(1, _overlay.DocW);
+                double pxPerDocY = _overlay.TransformCardRect.Height / Math.Max(1, _overlay.DocH);
 
                 if (_activeHandle == TransformHandle.Body)
                 {
-                    double newX = _dragStartX + (vp.X - _dragStartUi.X) / pxPerDocX;
-                    double newY = _dragStartY + (vp.Y - _dragStartUi.Y) / pxPerDocY;
-                    (newX, newY) = ApplyMagneticSnap(newX, newY, pxPerDocX, pxPerDocY);
+                    var (x, y, _) = StageFields();
+                    var delta = new Vector((vp.X - _dragStartUi.X) / pxPerDocX,
+                        (vp.Y - _dragStartUi.Y) / pxPerDocY);
+                    var candidate = _dragStartDocCenter + delta;
+                    var snapped = ApplyMagneticSnap(candidate, pxPerDocX, pxPerDocY);
                     _suppressSchedule = true;
-                    _portraitX.Text = MathF.Round((float)newX).ToString("0", CultureInfo.InvariantCulture);
-                    _portraitY.Text = MathF.Round((float)newY).ToString("0", CultureInfo.InvariantCulture);
+                    x.Text = StageNumber(_dragStartX + (snapped.X - _dragStartDocCenter.X) / _dragOffsetScaleX);
+                    y.Text = StageNumber(_dragStartY + (snapped.Y - _dragStartDocCenter.Y) / _dragOffsetScaleY);
                     _suppressSchedule = false;
-                    SyncOverlay(force: true);
-                    ShowLiveDragGhost();
                 }
                 else if (_activeHandle == TransformHandle.Rotate)
                 {
                     double curAngle = Math.Atan2(vp.Y - _dragCenterViewY, vp.X - _dragCenterViewX);
                     double deg = _dragStartRot + (curAngle - _dragStartAngleRad) * 180.0 / Math.PI;
-                    if (shift) deg = Math.Round(deg / 15.0) * 15.0;
+                    if (shift && IsPortraitGesture) deg = Math.Round(deg / 15.0) * 15.0;
                     while (deg > 180) deg -= 360;
                     while (deg < -180) deg += 360;
                     _suppressSchedule = true;
-                    _portraitRotSlider.Value = deg;
+                    if (IsPortraitGesture) _portraitRotSlider.Value = deg;
+                    else _logoRot.Text = StageNumber(deg);
                     _suppressSchedule = false;
-                    SyncOverlay(force: true);
-                    ShowLiveDragGhost();
                 }
                 else
                 {
                     // Corner / edge handle scaling: uniform proportional by default; Shift = free non-uniform stretch!
                     double dx = vp.X - _dragCenterViewX;
                     double dy = vp.Y - _dragCenterViewY;
-                    if (shift)
+                    if (shift && IsPortraitGesture)
                     {
+                        var center = _overlay.DocToView(_dragStartDocCenter.X, _dragStartDocCenter.Y);
+                        dx = vp.X - center.X;
+                        dy = vp.Y - center.Y;
                         double rad = -_dragStartRot * Math.PI / 180.0;
                         double lx = dx * Math.Cos(rad) - dy * Math.Sin(rad);
                         double ly = dx * Math.Sin(rad) + dy * Math.Cos(rad);
@@ -1457,12 +1741,19 @@ internal sealed class MainWindow : Window
                         double curDist = Math.Max(4, Math.Sqrt(dx * dx + dy * dy));
                         double factor = curDist / _dragStartDist;
                         _suppressSchedule = true;
-                        _portraitScale.Value = Math.Clamp(_dragStartScale * factor, _portraitScale.Minimum, _portraitScale.Maximum);
+                        var (_, _, scale) = StageFields();
+                        factor = SnapScale(factor, pxPerDocX, pxPerDocY, scale);
+                        scale.Value = Math.Clamp(_dragStartScale * factor, scale.Minimum, scale.Maximum);
                         _suppressSchedule = false;
-                        UpdatePortraitLabels();
+                        if (IsPortraitGesture) UpdatePortraitLabels();
                     }
-                    SyncOverlay(force: true);
-                    ShowLiveDragGhost();
+                }
+                SyncOverlay();
+                if (IsPortraitGesture && _dragLayersCurrent) ShowLiveDragGhost();
+                else
+                {
+                    if (_stageSelection == StageSelection.Logo) ScheduleLogoPreferences();
+                    Schedule();
                 }
                 e.Handled = true;
                 return;
@@ -1514,14 +1805,15 @@ internal sealed class MainWindow : Window
         };
         _stageOuter.PointerCaptureLost += (_, _) =>
         {
-            bool finishPortrait = IsPortraitGesture;
+            _stagePointer = null;
+            bool finishTransform = IsTransformGesture;
             _panningStage = false;
             _activeHandle = TransformHandle.None;
             _activeGuide = null;
             _overlay.ActiveSnapH = _overlay.ActiveSnapV = null;
             _overlay.SnapToCardCenterH = _overlay.SnapToCardCenterV = false;
             SyncOverlay();
-            if (finishPortrait && (_dragMoved || _renderedRevision != _revision))
+            if (finishTransform && (_dragMoved || _renderedRevision != _revision))
                 ScheduleImmediate();
         };
 
@@ -1553,37 +1845,76 @@ internal sealed class MainWindow : Window
         };
     }
 
-    private (double X, double Y) ApplyMagneticSnap(double candX, double candY, double pxPerDocX, double pxPerDocY)
+    private void CaptureStagePointer(IPointer pointer)
     {
-        _overlay.ActiveSnapH = _overlay.ActiveSnapV = null;
-        _overlay.SnapToCardCenterH = _overlay.SnapToCardCenterV = false;
-        double tolX = 8.0 / Math.Max(0.01, pxPerDocX);
-        double tolY = 8.0 / Math.Max(0.01, pxPerDocY);
+        _stagePointer = pointer;
+        pointer.Capture(_stageOuter);
+    }
 
+    private Point ApplyMagneticSnap(Point candidate, double pxPerDocX, double pxPerDocY)
+    {
+        var (x, vertical) = FindSnap(candidate.X, _overlay.DocW / 2.0, 8 / pxPerDocX, horizontal: false);
+        var (y, horizontal) = FindSnap(candidate.Y, _overlay.DocH / 2.0, 8 / pxPerDocY, horizontal: true);
+        _overlay.ActiveSnapV = vertical;
+        _overlay.ActiveSnapH = horizontal;
+        _overlay.SnapToCardCenterV = vertical is null && x != candidate.X;
+        _overlay.SnapToCardCenterH = horizontal is null && y != candidate.Y;
+        return new Point(x, y);
+    }
+
+    private (double Value, GuideLine? Guide) FindSnap(double candidate, double center, double tolerance, bool horizontal)
+    {
+        double distance = Math.Abs(candidate - center);
+        double value = distance <= tolerance ? center : candidate;
+        distance = Math.Min(distance, tolerance);
+        GuideLine? guide = null;
         if (_overlay.ShowRulers)
         {
-            // Center of portrait snapping to card center (offset = 0)
-            if (Math.Abs(candX) <= tolX) { candX = 0; _overlay.SnapToCardCenterV = true; }
-            if (Math.Abs(candY) <= tolY) { candY = 0; _overlay.SnapToCardCenterH = true; }
-
-            var (_, _, _, _, _, _) = _overlay.GetBoxPoints();
-            double docCenterX = _overlay.DocW * 0.5 + candX;
-            double docCenterY = _overlay.DocH * 0.5 + candY;
             foreach (var g in _overlay.Guides)
             {
-                if (!g.Horizontal && Math.Abs(docCenterX - g.DocPos) <= tolX)
-                {
-                    candX = g.DocPos - _overlay.DocW * 0.5;
-                    _overlay.ActiveSnapV = g;
-                }
-                else if (g.Horizontal && Math.Abs(docCenterY - g.DocPos) <= tolY)
-                {
-                    candY = g.DocPos - _overlay.DocH * 0.5;
-                    _overlay.ActiveSnapH = g;
-                }
+                double delta = Math.Abs(candidate - g.DocPos);
+                if (g.Horizontal != horizontal || delta >= distance) continue;
+                distance = delta;
+                value = g.DocPos;
+                guide = g;
             }
         }
-        return (candX, candY);
+        return (value, guide);
+    }
+
+    private Point GetDragHandleDocumentPoint(bool onBack)
+    {
+        var (corners, mids, center, _, _, _) = _overlay.GetBoxPoints();
+        Point view = _activeHandle switch
+        {
+            TransformHandle.TopLeft => corners[0], TransformHandle.TopRight => corners[1],
+            TransformHandle.BottomRight => corners[2], TransformHandle.BottomLeft => corners[3],
+            TransformHandle.Top => mids[0], TransformHandle.Right => mids[1],
+            TransformHandle.Bottom => mids[2], TransformHandle.Left => mids[3],
+            _ => center
+        };
+        return _overlay.ViewToDoc(view, onBack);
+    }
+
+    private double SnapScale(double factor, double pxPerDocX, double pxPerDocY, Slider scale)
+    {
+        var axis = _dragHandleDoc - _dragPivotDoc;
+        var candidate = _dragPivotDoc + axis * factor;
+        var (x, vertical) = FindSnap(candidate.X, _overlay.DocW / 2.0, 8 / pxPerDocX, false);
+        var (y, horizontal) = FindSnap(candidate.Y, _overlay.DocH / 2.0, 8 / pxPerDocY, true);
+        double fx = Math.Abs(axis.X * pxPerDocX) > 1 && (x != candidate.X || vertical is not null)
+            ? (x - _dragPivotDoc.X) / axis.X : double.NaN;
+        double fy = Math.Abs(axis.Y * pxPerDocY) > 1 && (y != candidate.Y || horizontal is not null)
+            ? (y - _dragPivotDoc.Y) / axis.Y : double.NaN;
+        bool validX = fx * _dragStartScale >= scale.Minimum && fx * _dragStartScale <= scale.Maximum;
+        bool validY = fy * _dragStartScale >= scale.Minimum && fy * _dragStartScale <= scale.Maximum;
+        bool snapX = validX && (!validY || Math.Abs(fx - factor) <= Math.Abs(fy - factor));
+        bool snapY = validY && (!snapX || Math.Abs(fx - fy) < 0.0001);
+        _overlay.ActiveSnapV = snapX ? vertical : null;
+        _overlay.ActiveSnapH = snapY ? horizontal : null;
+        _overlay.SnapToCardCenterV = snapX && vertical is null;
+        _overlay.SnapToCardCenterH = snapY && horizontal is null;
+        return snapX ? fx : snapY ? fy : factor;
     }
 
     private void ZoomViewportBy(double factor, Point? anchorInStage = null)
@@ -1624,14 +1955,117 @@ internal sealed class MainWindow : Window
         _backCardBorder.Height = ch;
     }
 
+    private bool HasBackImage => SupportsBackImage(_selectedTemplate?.Id) && _backImgBytes.Length > 0;
+
+    private void SelectStage(StageSelection selection)
+    {
+        _stageSelection = selection;
+        SyncOverlay();
+        UpdateModePillsStyle();
+    }
+
+    private (TextBox X, TextBox Y, Slider Scale) StageFields() => _stageSelection switch
+    {
+        StageSelection.BackPortrait => (_backImgX, _backImgY, _backImgScale),
+        StageSelection.Logo when _selectedTemplate?.Id is "skinpass" or "hangtag" => (_brandX, _brandY, _brandScale),
+        StageSelection.Logo => (_logoX, _logoY, _logoScale),
+        _ => (_portraitX, _portraitY, _portraitScale)
+    };
+
+    private static float StageOffset(TextBox box) => float.TryParse(box.Text, out float v) && float.IsFinite(v) ? v : 0;
+    private static string StageNumber(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
+
+    private StageLogoGeometry? GetLogoGeometry(bool onBack)
+    {
+        foreach (var geometry in _stageLogos)
+            if (geometry.Bounds.OnBackCard == onBack) return geometry;
+        return null;
+    }
+
+    private (StageTransformBounds Bounds, double Rotation)? GetLogoBounds(bool onBack)
+    {
+        if (GetLogoGeometry(onBack) is not { } geometry) return null;
+        var (x, y, scale) = _selectedTemplate?.Id is "skinpass" or "hangtag"
+            ? (_brandX, _brandY, _brandScale) : (_logoX, _logoY, _logoScale);
+        var placement = new ImagePlacement(StageOffset(x), StageOffset(y), (float)scale.Value);
+        var bounds = StageElementPlacement.ComputeLogoRect(geometry, placement);
+        if (!bounds.SupportsRotation) return (bounds, 0);
+
+        float angle = StageOffset(_logoRot);
+        float cx = geometry.PivotX + placement.X * bounds.OffsetScaleX;
+        float cy = geometry.PivotY + placement.Y * bounds.OffsetScaleY;
+        var rotation = Matrix.CreateRotation(angle * Math.PI / 180);
+        var center = rotation.Transform(new Point(bounds.X + bounds.Width / 2 - cx, bounds.Y + bounds.Height / 2 - cy));
+        return (bounds with { X = (float)(cx + center.X) - bounds.Width / 2,
+            Y = (float)(cy + center.Y) - bounds.Height / 2 }, angle);
+    }
+
+    private bool HitsLogo(Point vp, bool onBack)
+    {
+        if (GetLogoBounds(onBack) is not { } logo) return false;
+        var b = logo.Bounds;
+        var point = _overlay.ViewToDoc(vp, onBack);
+        var center = new Point(b.X + b.Width / 2, b.Y + b.Height / 2);
+        var relative = Matrix.CreateRotation(-logo.Rotation * Math.PI / 180)
+            .Transform(new Point(point.X - center.X, point.Y - center.Y));
+        return Math.Abs(relative.X) <= b.Width / 2 && Math.Abs(relative.Y) <= b.Height / 2;
+    }
+
+    private (StageTransformBounds Bounds, double Rotation)? GetStageBounds(TemplateDefinition tpl)
+    {
+        switch (_stageSelection)
+        {
+            case StageSelection.FrontPortrait when HasActivePortrait && _portraitNatW > 0 && _portraitNatH > 0:
+                return GetFrontBounds(tpl);
+            case StageSelection.BackPortrait when HasBackImage:
+                if (!ReferenceEquals(_backDimensionsSource, _backImgBytes))
+                {
+                    _backDimensionsSource = _backImgBytes;
+                    using var stream = new SkiaSharp.SKMemoryStream(_backImgBytes);
+                    using var codec = SkiaSharp.SKCodec.Create(stream);
+                    _backWidth = codec?.Info.Width ?? 0;
+                    _backHeight = codec?.Info.Height ?? 0;
+                }
+                return StageElementPlacement.ComputeBackPortraitRect(tpl, _backWidth, _backHeight,
+                    (float)_backImgScale.Value, StageOffset(_backImgX), StageOffset(_backImgY)) is { } bounds ? (bounds, 0) : null;
+            case StageSelection.Logo:
+                return GetLogoBounds(_logoOnBack);
+            default:
+                return null;
+        }
+    }
+
+    private PreviewPortraitPlacement GetFrontPlacement(TemplateDefinition template)
+    {
+        var placement = _dragPlacement?.TemplateId == template.Id
+            ? _dragPlacement : StageElementPlacement.FrontPortrait(template);
+        return _canvasAlignedPortraitRevision == _portraitAssetRev ? placement.CanvasAligned() : placement;
+    }
+
+    private (StageTransformBounds Bounds, double Rotation) GetFrontBounds(TemplateDefinition template)
+    {
+        var placement = GetFrontPlacement(template);
+        double rotation = _portraitRotSlider.Value;
+        var rect = placement.ComputeRect(_portraitNatW, _portraitNatH,
+            (float)_portraitScale.Value, StageOffset(_portraitX), StageOffset(_portraitY), _portraitScaleX, _portraitScaleY,
+            Math.Abs(rotation) > 0.01 || _portraitFlipH || _portraitFlipV);
+        return (new(false, rect.X, rect.Y, rect.W, rect.H, placement.OffsetScaleX, placement.OffsetScaleY, true), rotation);
+    }
+
     private void SyncOverlay(bool force = true)
     {
         if (_selectedTemplate is not { } tpl || _activeTab != PreviewTab.Cards) return;
         _overlay.DocW = tpl.Width;
         _overlay.DocH = tpl.Height;
-        bool showBox = _portraitSelected && HasActivePortrait && _portraitNatW > 0;
+        var geometry = GetStageBounds(tpl);
+        _stageBounds = geometry?.Bounds;
+        bool onBack = _stageBounds?.OnBackCard == true;
+        bool rotation = _stageBounds?.SupportsRotation == true;
         bool hasBack = _backFrame.IsVisible && _backCardBorder.Bounds.Width > 1;
+        bool showBox = _stageBounds is { Width: > 0, Height: > 0 } && (!onBack || hasBack);
         _overlay.ShowTransformBox = showBox;
+        _overlay.TransformOnBackCard = onBack;
+        _overlay.SupportsRotation = rotation;
         _overlay.HasBackCard = hasBack;
 
         var frontPt = _frontCardBorder.TranslatePoint(new Point(0, 0), _cardsHost);
@@ -1642,24 +2076,11 @@ internal sealed class MainWindow : Window
             ? new Rect(bp.X, bp.Y, _backCardBorder.Bounds.Width * _stageZoomTransform.ScaleX, _backCardBorder.Bounds.Height * _stageZoomTransform.ScaleY)
             : _overlay.BackCardRect;
 
-        double dx = _overlay.PortraitDocX, dy = _overlay.PortraitDocY, dw = _overlay.PortraitDocW, dh = _overlay.PortraitDocH;
-        double rot = _portraitRotSlider.Value;
-        if (_portraitNatW > 0 && _portraitNatH > 0)
-        {
-            if (float.TryParse(_portraitX.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out float px) &&
-                float.TryParse(_portraitY.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out float py))
-            {
-                var placement = _dragPlacement?.TemplateId == tpl.Id
-                    ? _dragPlacement
-                    : new PreviewPortraitPlacement(tpl.Id, tpl.Width, tpl.Height);
-                var rect = placement.ComputeRect(_portraitNatW, _portraitNatH,
-                    (float)_portraitScale.Value, px, py, _portraitScaleX, _portraitScaleY,
-                    Math.Abs(rot) > 0.01 || _portraitFlipH || _portraitFlipV);
-                dx = rect.X; dy = rect.Y; dw = rect.W; dh = rect.H;
-            }
-        }
-
-        var state = (frontRect, backRect, hasBack, showBox, _overlay.ShowRulers, dx, dy, dw, dh, rot, _stageZoomTransform.ScaleX);
+        double dx = _stageBounds?.X ?? 0, dy = _stageBounds?.Y ?? 0;
+        double dw = _stageBounds?.Width ?? 0, dh = _stageBounds?.Height ?? 0;
+        double rot = geometry?.Rotation ?? 0;
+        var state = (frontRect, backRect, hasBack, showBox, _overlay.ShowRulers, dx, dy, dw, dh, rot,
+            _stageZoomTransform.ScaleX, onBack, rotation);
         if (!force && state == _lastOverlayState) return;
         _lastOverlayState = state;
 
@@ -1679,8 +2100,13 @@ internal sealed class MainWindow : Window
     {
         _modePillsBox.Background = _theme.InputBg;
         _modePillsBox.BorderBrush = _theme.Border;
-        StyleModePill(_modeCanvasBtn, !_portraitSelected);
-        StyleModePill(_modeFrontBtn, _portraitSelected);
+        _modeFrontBtn.IsEnabled = HasActivePortrait;
+        _modeBackBtn.IsVisible = _modeBackBtn.IsEnabled = HasBackImage;
+        _modeLogoBtn.IsVisible = _stageLogos.Count > 0;
+        StyleModePill(_modeCanvasBtn, _stageSelection == StageSelection.None);
+        StyleModePill(_modeFrontBtn, _stageSelection == StageSelection.FrontPortrait);
+        StyleModePill(_modeBackBtn, _stageSelection == StageSelection.BackPortrait);
+        StyleModePill(_modeLogoBtn, _stageSelection == StageSelection.Logo);
         StyleModePill(_modeRulerBtn, _overlay.ShowRulers);
         UiTheme.StyleButton(_modeClearGuidesBtn, Brushes.Transparent, _theme.DangerText, Brushes.Transparent, fontSize: 11, weight: FontWeight.SemiBold, padding: new Thickness(8, 3), radius: 4);
     }
@@ -1712,6 +2138,7 @@ internal sealed class MainWindow : Window
         if (Application.Current is not null)
             Application.Current.RequestedThemeVariant = _lightTheme ? ThemeVariant.Light : ThemeVariant.Dark;
 
+        _activeCutoutView?.ApplyTheme(_theme);
         Background = _theme.Bg;
         _topbar.Background = _theme.Panel;
         _topbar.BorderBrush = _theme.Border;
@@ -1763,11 +2190,19 @@ internal sealed class MainWindow : Window
         _skinpassFrontDropHost.BorderBrush = _theme.DropzoneBorder;
         _skinpassBgDropHost.Background = _theme.DropzoneBg;
         _skinpassBgDropHost.BorderBrush = _theme.DropzoneBorder;
+        _genericBackDropHost.Background = _theme.DropzoneBg;
+        _genericBackDropHost.BorderBrush = _theme.DropzoneBorder;
+        _genericBackTitle.Foreground = _theme.Text;
+        _skinpassBackDropHost.Background = _theme.DropzoneBg;
+        _skinpassBackDropHost.BorderBrush = _theme.DropzoneBorder;
         _skinpassFrontTitle.Foreground = _theme.Text;
         _skinpassBgTitle.Foreground = _theme.Text;
+        _skinpassBackTitle.Foreground = _theme.Text;
         _skinpassHelpText.Foreground = _theme.Muted;
         _skinpassFrontDropBtn.Foreground = _theme.Muted;
         _skinpassBgDropBtn.Foreground = _theme.Muted;
+        _skinpassImportBackBtn.Foreground = _theme.Muted;
+        _importBackImgBtn.Foreground = _theme.Muted;
         _barcodeLabel.Foreground = _theme.Muted;
         _signatureLabel.Foreground = _theme.Muted;
 
@@ -1783,10 +2218,13 @@ internal sealed class MainWindow : Window
         UpdateModePillsStyle();
         UpdateFlipButtonsStyle();
 
-        foreach (var b in new[] { _importBgBtn, _importBackImgBtn, _importCustomLogoBtn, _resetPortraitBtn, _alphaResetBtn, _skinpassResetBtn })
+        foreach (var b in new[] { _importBgBtn, _importCustomLogoBtn, _resetPortraitBtn, _alphaResetBtn,
+            _skinpassResetBtn, _skinpassImportLogoBtn })
             UiTheme.StyleButton(b, _theme.InputBg, _theme.Text, _theme.Border, fontSize: 11.5, padding: new Thickness(8, 5));
-        UiTheme.StyleButton(_clearPortraitBtn, _theme.InputBg, _theme.DangerText, _theme.Border, fontSize: 11.5, padding: new Thickness(8, 5));
+        foreach (var b in new[] { _clearPortraitBtn, _clearBgBtn, _clearBackImgBtn, _skinpassClearFrontBtn })
+            UiTheme.StyleButton(b, _theme.InputBg, _theme.DangerText, _theme.Border, fontSize: 11.5, padding: new Thickness(8, 5));
         UiTheme.StyleButton(_skinpassClearBgBtn, _theme.InputBg, _theme.DangerText, _theme.Border, fontSize: 11, padding: new Thickness(8, 3));
+        UiTheme.StyleButton(_skinpassClearBackBtn, _theme.InputBg, _theme.DangerText, _theme.Border, fontSize: 11, padding: new Thickness(8, 3));
         UiTheme.StyleButton(_removeAkmtBtn, _theme.InputBg, _theme.DangerText, _theme.Border, fontSize: 11.5, padding: new Thickness(8, 5));
         UiTheme.StyleButton(_cutoutSideBtn, _theme.AccentTint, _theme.Accent, _theme.AccentTintBorder, fontSize: 11.5, weight: FontWeight.SemiBold, padding: new Thickness(8, 5));
         UiTheme.StyleButton(_skinpassCutoutBtn, _theme.AccentTint, _theme.Accent, _theme.AccentTintBorder, fontSize: 11.5, weight: FontWeight.SemiBold, padding: new Thickness(8, 6));
@@ -2065,6 +2503,8 @@ internal sealed class MainWindow : Window
                     SchedulePortraitTransform();
                 else
                     Schedule();
+                if (box == _logoX || box == _logoY || box == _brandX || box == _brandY)
+                    ScheduleLogoPreferences();
             };
         foreach (var cb in new[] { _solidColor, _barcodeSync, _barcodeStartStop, _pass1BarcodeSyncTheme, _backSilSync, _logoTint, _wmHatched, _wmOutline, _wmMirrored, _hangtagBrandTop, _npHoleBox, _alphaLevels })
             cb.IsCheckedChanged += (_, _) =>
@@ -2097,6 +2537,8 @@ internal sealed class MainWindow : Window
                     SchedulePortraitTransform();
                 }
                 else Schedule();
+                if (sl == _logoScale || sl == _brandScale)
+                    ScheduleLogoPreferences();
             };
         foreach (var ddl in new[] { _classSelect, _logoMode, _brandSelect, _factionSelect, _endfieldBgBlend, _endfieldLogoBlend, _nameplateBg })
             ddl.SelectionChanged += (_, _) => Schedule();
@@ -2154,7 +2596,8 @@ internal sealed class MainWindow : Window
     private bool SupportsPenCutout(TemplateDefinition? template)
     {
         if (template is null) return false;
-        if (template.Id is "pass1" or "pass2" or "elite" or "as25" or "skinpass") return true;
+        if (template.Id is "pass1" or "pass2" or "elite" or "as25" or "skinpass"
+            or "nameplate" or "card" or "badge" or "floppy" or "hangtag" or "endfield" or "ram") return true;
         if (template.Id.StartsWith("ext:", StringComparison.OrdinalIgnoreCase))
         {
             var pkg = _akmtStore.TryGet(template.Id);
@@ -2212,6 +2655,9 @@ internal sealed class MainWindow : Window
         _dragUnderlayBmp?.Dispose();
         _dragOverlayBmp?.Dispose();
         _dragMaskBmp?.Dispose();
+        _dragLinkedBackgroundBmp?.Dispose();
+        _dragLinkedBackgroundMaskBmp?.Dispose();
+        _dragLinkedBackgroundBmp = _dragLinkedBackgroundMaskBmp = null;
         _dragUnderlayBmp = _dragOverlayBmp = _dragMaskBmp = null;
         _dragPlacement = null;
         _dragBackgroundPlacement = null;
@@ -2221,11 +2667,20 @@ internal sealed class MainWindow : Window
     private void ShowLiveDragGhost()
     {
         if (_portraitProxyBmp is null || _selectedTemplate is not { } tpl) return;
-        double angle = Math.Abs(_portraitRotSlider.Value) > 0.01 ? _portraitRotSlider.Value : 0;
+        var (bounds, angle) = GetFrontBounds(tpl);
         bool layered = _dragLayersCurrent && _dragPlacement?.TemplateId == tpl.Id;
+        Rect? background = null;
+        if (layered && _dragLinkedBackgroundBmp is { } bmp)
+        {
+            float.TryParse(_portraitX.Text, out float offsetX);
+            float.TryParse(_portraitY.Text, out float offsetY);
+            var (x, y, w, h) = PortraitPlacement.ComputeRect(tpl.Id, tpl.Width, tpl.Height,
+                bmp.PixelSize.Width, bmp.PixelSize.Height, (float)_portraitScale.Value, offsetX, offsetY);
+            background = new Rect(x, y, w, h);
+        }
         _frontStage.ShowLiveDrag(tpl.Width, tpl.Height,
-            _overlay.PortraitDocX, _overlay.PortraitDocY, _overlay.PortraitDocW, _overlay.PortraitDocH,
-            angle, _portraitFlipH, _portraitFlipV, layered);
+            bounds.X, bounds.Y, bounds.Width, bounds.Height,
+            angle, _portraitFlipH, _portraitFlipV, layered, background);
     }
 
     private void HideLiveDragGhost()
@@ -2248,7 +2703,7 @@ internal sealed class MainWindow : Window
             Black: snapshot.PortraitAlphaBlack, White: snapshot.PortraitAlphaWhite, Gamma: snapshot.PortraitAlphaGamma);
         string templateId = snapshot.TemplateId.Value;
         bool linkedBackground = !snapshot.BackgroundBytes.IsEmpty &&
-            templateId is "pass2" or "as25" or "endfield" or "skinpass";
+            templateId is "pass2" or "as25" or "endfield";
         (float Scale, float X, float Y)? backgroundPlacement = linkedBackground
             ? (snapshot.PortraitScale, snapshot.PortraitX, snapshot.PortraitY)
             : null;
@@ -2280,6 +2735,8 @@ internal sealed class MainWindow : Window
                 var oldUnder = _dragUnderlayBmp;
                 var oldOver = _dragOverlayBmp;
                 var oldMask = _dragMaskBmp;
+                var oldBackground = _dragLinkedBackgroundBmp;
+                var oldBackgroundMask = _dragLinkedBackgroundMaskBmp;
                 _dragUnderlayBmp = MakeBitmap(layers.Underlay);
                 _dragOverlayBmp = MakeBitmap(layers.Overlay);
                 if (layers.PortraitClipMask is { } mask)
@@ -2295,10 +2752,15 @@ internal sealed class MainWindow : Window
                 _dragPlacement = layers.Placement;
                 _dragBackgroundPlacement = backgroundPlacement;
                 _dragLayersCurrent = true;
-                _frontStage.SetDragLayers(_dragUnderlayBmp, _dragOverlayBmp, _dragMaskBrush);
+                _dragLinkedBackgroundBmp = layers.LinkedBackground is { } bg ? MakeBitmap(bg) : null;
+                _dragLinkedBackgroundMaskBmp = layers.LinkedBackgroundClip is { } clip ? MakeBitmap(clip) : null;
+                _frontStage.SetDragLayers(_dragUnderlayBmp, _dragOverlayBmp, _dragMaskBrush, _dragLinkedBackgroundBmp,
+                    _dragLinkedBackgroundMaskBmp is { } maskBitmap ? new ImageBrush(maskBitmap) { Stretch = Stretch.Fill } : null);
                 oldUnder?.Dispose();
                 oldOver?.Dispose();
                 oldMask?.Dispose();
+                oldBackground?.Dispose();
+                oldBackgroundMask?.Dispose();
                 if (wasDragging || IsPortraitGesture)
                 {
                     SyncOverlay(force: true);
@@ -2347,10 +2809,29 @@ internal sealed class MainWindow : Window
             ? I18n.T(_english, "未上传（请拖入立绘1）", "Empty (drop Portrait 1)")
             : frontName;
         bool hasBg = _bgBytes.Length > 0;
+        _clearBgBtn.IsVisible = _importBgBtn.IsVisible && hasBg;
+        _clearPortraitBtn.IsVisible = _skinpassClearFrontBtn.IsVisible = HasActivePortrait;
+        var templateId = _selectedTemplate?.Id;
+        bool hasBackImage = _backImgBytes.Length > 0;
+        _clearBackImgBtn.IsVisible = SupportsBackImage(templateId) && hasBackImage;
+        _clearBackImgBtn.IsEnabled = hasBackImage;
+        _skinpassClearBackBtn.IsVisible = hasBackImage;
+        _importBackImgBtn.Content = hasBackImage
+            ? (_skinpassBackFileName ?? I18n.T(_english, "已加载背面立绘", "Back portrait loaded"))
+            : I18n.T(_english, "点击或拖入背面立绘", "Click or drop a back portrait");
+        if ((_stageSelection == StageSelection.BackPortrait && !HasBackImage) ||
+            (_stageSelection == StageSelection.FrontPortrait && !HasActivePortrait))
+            _stageSelection = StageSelection.None;
+        UpdateModePillsStyle();
+        SyncOverlay();
+        UpdateCutoutButtonState(_selectedTemplate);
         _skinpassClearBgBtn.IsVisible = hasBg;
         _skinpassBgDropBtn.Content = hasBg
             ? (_skinpassBgFileName ?? I18n.T(_english, "已加载拱形窗背景立绘", "Arch background loaded"))
             : I18n.T(_english, "未上传（可选：拖入完整立绘 / 背景图，或直接拖入分层 PSD）", "Optional: drop full art / background or layered PSD");
+        _skinpassImportBackBtn.Content = hasBackImage
+            ? (_skinpassBackFileName ?? I18n.T(_english, "已加载背面立绘", "Back portrait loaded"))
+            : I18n.T(_english, "未上传（可选：点击或拖入背面立绘，自动裁切在背面剪影内）", "Optional: click or drop back portrait (clipped inside back silhouette)");
     }
 
     private void UpdateCutoutButtonState(TemplateDefinition? template)
@@ -2358,18 +2839,41 @@ internal sealed class MainWindow : Window
         bool supported = SupportsPenCutout(template);
         _tabCutoutBtn.IsEnabled = supported;
         _cutoutSideBtn.IsEnabled = supported;
+        _skinpassCutoutBtn.IsEnabled = supported;
         string tip = supported
             ? I18n.OpenCutout(_english)
-            : I18n.T(_english,
-                "当前模板不使用钢笔蒙版（支持：通行证1/2、精一二、25音律及含正面立绘的 .akmt）",
-                "Pen cutout applies to pass1/pass2/elite/as25 and .akmt with front portrait");
+            : I18n.T(_english, "当前模板不使用钢笔蒙版", "This template does not use pen masks");
         ToolTip.SetTip(_tabCutoutBtn, tip);
         ToolTip.SetTip(_cutoutSideBtn, tip);
+        ToolTip.SetTip(_skinpassCutoutBtn, tip);
         if (!supported && _activeTab == PreviewTab.Cutout) SwitchTab(PreviewTab.Cards);
+    }
+
+    private static bool SupportsBackImage(string? id) => StageElementPlacement.SupportsBackImage(id);
+
+    private static bool SupportsCustomLogo(string? id) => id is "ram" or "pass1" or "elite" or "card"
+        or "nameplate" or "floppy" or "skinpass" or "hangtag";
+
+    private void ClearFrontPortrait()
+    {
+        _importRevision++;
+        _portraitBytes = [];
+        _portraitFilePath = null;
+        _portraitAssetRev++;
+        _portraitNatW = _portraitNatH = 0;
+        _portraitMask = null;
+        _stageSelection = StageSelection.None;
+        ClearPortraitProxy();
+        ClearDragLayers();
+        UpdateModePillsStyle();
+        UpdatePortraitLabels();
+        SyncOverlay();
+        Schedule();
     }
 
     private void ApplyLanguage()
     {
+        _activeCutoutView?.ApplyLanguage(_english);
         Title = I18n.AppTitle(_english, _catalog.Edition.ToString());
         _brandTitle.Text = _selectedTemplate is null
             ? I18n.T(_english, "明日方舟周边生成器", "Arknights Merch Studio")
@@ -2390,7 +2894,7 @@ internal sealed class MainWindow : Window
 
         _importPortraitBtn.Content = I18n.T(_english, "点击或拖入立绘 / PSD", "Click or drop Portrait / PSD");
         _importBgBtn.Content = I18n.ImportBg(_english);
-        _importBackImgBtn.Content = I18n.T(_english, "导入背面图", "Back Image");
+        UpdateBackImageLabels();
         _importCustomLogoBtn.Content = I18n.T(_english, "自定义 Logo", "Custom Logo");
         _clearPortraitBtn.Content = I18n.ClearPortrait(_english);
         _removeAkmtBtn.Content = I18n.RemoveAkmt(_english);
@@ -2401,13 +2905,15 @@ internal sealed class MainWindow : Window
         _tabPromoBtn.Content = I18n.T(_english, "宣传拼版", "Promo Sheet");
         _tab3dBtn.Content = I18n.T(_english, "3D 亚克力", "3D Acrylic");
         _tabLayersBtn.Content = I18n.T(_english, "图层检查", "Layers");
-        _tabCutoutBtn.Content = I18n.T(_english, "钢笔抠图", "Pen Cutout");
+        _tabCutoutBtn.Content = I18n.T(_english, "抠图工作台", "Cutout Studio");
         _stageHint.Text = I18n.T(_english, "Alt+滚轮缩放 · Ctrl/Shift+滚轮左右移 · 空格+拖动平移 · 拖标尺拉参考线", "Alt+Scroll zoom · Ctrl/Shift+Scroll H-pan · Space+Drag pan");
         _resetViewBtn.Content = I18n.T(_english, "适应", "Fit");
         _modeCanvasBtn.Content = I18n.T(_english, "缩放模板", "Canvas");
         _modeFrontBtn.Content = I18n.T(_english, "选中正面立绘", "Select Portrait");
+        _modeBackBtn.Content = I18n.T(_english, "选中背面立绘", "Back Portrait");
+        _modeLogoBtn.Content = I18n.T(_english, "选中 Logo", "Select Logo");
         _modeRulerBtn.Content = I18n.T(_english, "标尺/基准线", "Rulers/Guides");
-        _modeClearGuidesBtn.Content = I18n.T(_english, "清除线", "Clear");
+        _modeClearGuidesBtn.Content = I18n.T(_english, "清除基准线", "Clear Guides");
         _flipHBtn.Content = I18n.T(_english, "水平翻转", "Flip H");
         _flipVBtn.Content = I18n.T(_english, "垂直翻转", "Flip V");
 
@@ -2418,12 +2924,16 @@ internal sealed class MainWindow : Window
         _alphaResetBtn.Content = I18n.T(_english, "恢复默认色阶 (175 / 1.00 / 241)", "Reset Levels (175 / 1.00 / 241)");
         _skinpassFrontTitle.Text = I18n.T(_english, "正面立绘（立绘 1）", "Front Portrait (Layer 1)");
         _skinpassBgTitle.Text = I18n.T(_english, "拱形窗背景立绘（自动裁切在拱形内 · 可选）", "Arch Window Background (Optional)");
+        _skinpassBackTitle.Text = I18n.T(_english, "背面立绘（自动裁切在背面剪影内 · 可选）", "Back Portrait (Clipped to Silhouette · Optional)");
         _skinpassResetBtn.Content = I18n.T(_english, "↻ 重置位置", "↻ Reset");
-        _skinpassClearBgBtn.Content = I18n.T(_english, "清除背景", "Clear BG");
+        _skinpassClearBgBtn.Content = _clearBgBtn.Content = I18n.T(_english, "清除背景", "Clear Background");
+        _skinpassClearFrontBtn.Content = I18n.T(_english, "清除立绘", "Clear Front Portrait");
+        _skinpassClearBackBtn.Content = _clearBackImgBtn.Content = I18n.T(_english, "清除背面图", "Clear Back Image");
+        _skinpassImportLogoBtn.Content = I18n.T(_english, "自定义品牌 Logo", "Custom Brand Logo");
         _skinpassCutoutBtn.Content = I18n.T(_english, "✎ 钢笔蒙版", "✎ Pen Mask");
         _skinpassHelpText.Text = I18n.T(_english,
-            "支持直接上传带矢量蒙版/双层的 .psd，或分别上传「透明底人物抠图」+「完整背景图」。印刷时背面白墨仅保留人物，人物层保留全部，3D 预览中背景呈半透明无白墨效果。",
-            "Drop a layered .psd (vector mask / dual layer), or upload cutout portrait + full background separately. Back white ink keeps only the character while 3D preview renders the background semi-transparent.");
+            "可导入分层 PSD，或分别上传正面立绘与拱形窗背景。背面立绘单独上传。",
+            "Import a layered PSD or upload the front portrait and arch background separately. Upload the back portrait independently.");
         _logoTint.Content = I18n.T(_english, "Logo 着色", "Tint Logo");
         _wmHatched.Content = I18n.T(_english, "斜线水印", "Hatched");
         _wmOutline.Content = I18n.T(_english, "描边", "Outline");
@@ -2492,11 +3002,19 @@ internal sealed class MainWindow : Window
     private void ApplyTemplateDefaults()
     {
         if (_selectedTemplate is not { } template) return;
-        if (_activeTemplateId is not null && !string.Equals(_activeTemplateId, template.Id, StringComparison.OrdinalIgnoreCase))
+        bool templateChanged = !string.Equals(_activeTemplateId, template.Id, StringComparison.OrdinalIgnoreCase);
+        if (templateChanged)
+        {
+            _stageSelection = StageSelection.None;
+            _stageLogos = [];
+            _logoOnBack = false;
+        }
+        if (_activeTemplateId is not null && templateChanged)
         {
             var prevDef = _templateItems.FirstOrDefault(t => string.Equals(t.Id, _activeTemplateId, StringComparison.OrdinalIgnoreCase));
             if (prevDef is not null) _savedByTemplate[_activeTemplateId] = BuildSnapshot(prevDef);
         }
+        if (templateChanged && _activeTab == PreviewTab.Cutout) SwitchTab(PreviewTab.Cards);
         _activeTemplateId = template.Id;
         _fullQualityRevision = -1;
         _sandwichDelay.Stop();
@@ -2514,7 +3032,11 @@ internal sealed class MainWindow : Window
         _genericMediaControls.IsVisible = !isSkinpass;
         _genericActionButtons.IsVisible = !isSkinpass;
         _backImgOpacityField.IsVisible = id is "ram" or "floppy";
-        _backImgTransformSection.IsVisible = id is "ram" or "card" or "nameplate" or "floppy";
+        _backImgTransformSection.IsVisible = SupportsBackImage(id);
+        _importBgBtn.IsVisible = id is "pass2" or "as25" or "endfield";
+        _genericBackUpload.IsVisible = !isSkinpass && SupportsBackImage(id);
+        UpdateBackImageLabels();
+        _importCustomLogoBtn.IsVisible = SupportsCustomLogo(id);
         _backSilSection.IsVisible = id is "ram" or "elite";
 
         bool showZh = isExt || id is "endfield" or "skinpass" or "hangtag" or "ram";
@@ -2557,7 +3079,7 @@ internal sealed class MainWindow : Window
         _signatureColorField.IsVisible = showSigColor;
         Grid.SetColumnSpan(_signatureField, showSigColor ? 1 : 2);
         UpdateTemplateDynamicLabels();
-        _logoTransformSection.IsVisible = id is "ram" or "pass1" or "elite" or "card" or "nameplate" or "floppy";
+        _logoTransformSection.IsVisible = !isExt && id is not ("skinpass" or "hangtag");
 
         _ramSection.IsVisible = id == "ram";
         _factionTextField.IsVisible = id is "ram" or "pass1" or "pass2" or "as25";
@@ -2572,6 +3094,25 @@ internal sealed class MainWindow : Window
                     ColorBottom = _akmtStore.TryGet(id)?.Manifest.DefaultColorBottom ?? "#5b9028"
                 }
                 : new DocumentSnapshot(template.TemplateId);
+        if (templateChanged)
+        {
+            _bgBytes = defaults.BackgroundBytes.ToArray();
+            _backImportRevision++;
+            _backImgBytes = defaults.BackImageBytes.ToArray();
+            _customLogoBytes = defaults.CustomLogoBytes.ToArray();
+            _skinpassBgFileName = null;
+        }
+        if (cached is null && _logoPlacements.TryGetValue(id, out var logo) && logo is not null)
+        {
+            defaults = defaults with
+            {
+                LogoScale = logo.Scale > 0 ? logo.Scale : 1,
+                LogoX = logo.X,
+                LogoY = logo.Y,
+                SkinpassFrontBrand = logo,
+                HangtagBrandTransform = logo
+            };
+        }
 
         _suppressSchedule = true;
         try
@@ -2669,7 +3210,7 @@ internal sealed class MainWindow : Window
             _hangtagBackInk.Text = defaults.HangtagBackInkColor;
             _hangtagBackGrad.Text = defaults.HangtagBackGradientBottom;
             _skinpassBackOp.Value = defaults.SkinpassBackPortraitOpacity;
-            var brandTr = id == "hangtag" ? defaults.HangtagBrandTransform : defaults.SkinpassFrontBrand;
+            var brandTr = id == "hangtag" ? StageElementPlacement.LogoPlacement(defaults) : defaults.SkinpassFrontBrand;
             _brandScale.Value = brandTr.Scale <= 0 ? 1 : brandTr.Scale;
             _brandX.Text = brandTr.X.ToString("0.##", CultureInfo.InvariantCulture);
             _brandY.Text = brandTr.Y.ToString("0.##", CultureInfo.InvariantCulture);
@@ -2691,7 +3232,7 @@ internal sealed class MainWindow : Window
             _backImgX.Text = defaults.BackImageX.ToString("0.##", CultureInfo.InvariantCulture);
             _backImgY.Text = defaults.BackImageY.ToString("0.##", CultureInfo.InvariantCulture);
             _backImgOpacity.Value = defaults.BackImageOpacity;
-            if (_savedByTemplate.ContainsKey(id)) _portraitMask = defaults.PortraitMask;
+            _portraitMask = defaults.PortraitRevision == _portraitAssetRev ? defaults.PortraitMask : null;
             SelectChoice(_brandSelect, defaults.OutfitBrand);
             SelectChoice(_factionSelect, defaults.CardFactionLogo);
         }
@@ -2699,6 +3240,12 @@ internal sealed class MainWindow : Window
         UpdateBinaryPillsStyle();
         UpdatePortraitLabels();
         Schedule();
+    }
+
+    private void UpdateBackImageLabels()
+    {
+        _genericBackTitle.Text = I18n.T(_english, "背面立绘", "Back Portrait");
+        _clearBackImgBtn.Content = I18n.T(_english, "清除背面图", "Clear Back Image");
     }
 
     private static void SelectChoice(ComboBox box, string value)
@@ -2726,6 +3273,7 @@ internal sealed class MainWindow : Window
         }
         else
         {
+            SyncOverlay();
             _dragLayersCurrent = false;
             if (_dragPlacement?.TemplateId != _selectedTemplate?.Id)
                 ClearDragLayers();
@@ -2757,7 +3305,7 @@ internal sealed class MainWindow : Window
 
     private DocumentSnapshot BuildSnapshot(TemplateDefinition template, bool forExport = false)
     {
-        static float F(TextBox b, float fallback = 0f) => float.TryParse(b.Text, out float v) ? v : fallback;
+        static float F(TextBox b, float fallback = 0f) => float.TryParse(b.Text, out float v) && float.IsFinite(v) ? v : fallback;
         string brandVal = (_brandSelect.SelectedItem as ChoiceOption)?.Value ?? "brand-14";
         string facVal = (_factionSelect.SelectedItem as ChoiceOption)?.Value ?? "rhodes-default";
         string classVal = (_classSelect.SelectedItem as ChoiceOption)?.Value ?? "MEDIC";
@@ -2812,9 +3360,9 @@ internal sealed class MainWindow : Window
             LogoText = _logoText.Text ?? "明日方舟",
             LogoColor = _ramLogoColor,
             LogoTintImage = _logoTint.IsChecked == true,
-            LogoScale = (float)_logoScale.Value,
-            LogoX = F(_logoX),
-            LogoY = F(_logoY),
+            LogoScale = (float)(template.Id == "hangtag" ? _brandScale : _logoScale).Value,
+            LogoX = F(template.Id == "hangtag" ? _brandX : _logoX),
+            LogoY = F(template.Id == "hangtag" ? _brandY : _logoY),
             LogoRotation = F(_logoRot),
             WatermarkText = _wmText.Text ?? "RHODES ISLAND",
             WatermarkColor = string.IsNullOrWhiteSpace(_wmColor.Text) ? "#ffffff" : _wmColor.Text,
@@ -2861,6 +3409,7 @@ internal sealed class MainWindow : Window
             PortraitBytes = _portraitBytes,
             PortraitFilePath = _portraitFilePath,
             PortraitRevision = _portraitAssetRev,
+            PortraitCanvasAligned = _canvasAlignedPortraitRevision == _portraitAssetRev,
             PortraitMaxDecodeEdge = forExport ? 0 : 2560,
             BackgroundBytes = _bgBytes,
             BackImageBytes = _backImgBytes,
@@ -2889,7 +3438,7 @@ internal sealed class MainWindow : Window
 
     private async Task RefreshAsync()
     {
-        if (_closed || _busy || IsPortraitGesture || _selectedTemplate is not { } template) return;
+        if (_closed || _busy || (IsPortraitGesture && _dragLayersCurrent) || _selectedTemplate is not { } template) return;
         _busy = true;
         int revision = _revision;
         bool needFull = _activeTab is PreviewTab.Promo or PreviewTab.Acrylic3D or PreviewTab.Layers;
@@ -2901,10 +3450,15 @@ internal sealed class MainWindow : Window
                 ? _renderer.Render(snapshot, _assets, extPkg, _library)
                 : _renderer.RenderPreview(snapshot, _assets, extPkg, _library, maxPreviewEdge: 1280));
             if (_closed) return;
-            // Discard stale out-of-order render results if user already switched templates or edited params.
-            if (revision != _revision || !string.Equals(template.Id, _selectedTemplate?.Id, StringComparison.OrdinalIgnoreCase))
+            // In-flight frames from the current drag keep the artwork moving while newer edits queue.
+            bool currentDragFrame = IsTransformGesture && _dragMoved && revision > _dragStartRevision;
+            if ((revision != _revision && !currentDragFrame) || !ReferenceEquals(template, _selectedTemplate))
                 return;
 
+            _stageLogos = result.StageLogos;
+            if (_stageSelection == StageSelection.Logo && GetLogoGeometry(_logoOnBack) is null)
+                _stageSelection = StageSelection.None;
+            UpdateModePillsStyle();
             WriteOrReplaceStageBitmap(ref _bitmap, result.Preview);
             if (result.BackPreview is { } back)
             {
@@ -3014,7 +3568,7 @@ internal sealed class MainWindow : Window
                 _portraitNatW = natW;
                 _portraitNatH = natH;
                 _portraitMask = null;
-                _portraitSelected = true;
+                _stageSelection = StageSelection.FrontPortrait;
                 ClearPortraitProxy();
                 string fn = Path.GetFileName(path);
                 UpdateModePillsStyle();
@@ -3084,17 +3638,23 @@ internal sealed class MainWindow : Window
         if (!string.IsNullOrWhiteSpace(path)) await HandleDroppedFileAsync(path);
     }
 
-    private async Task PickImageAsync(Action<byte[]> assign, Func<bool, string> title, Func<bool, string, string> status)
+    private async Task PickImageAsync(Action<byte[]> assign, Func<bool, string> title, Func<bool, string, string> status,
+        bool allowSvg = false)
     {
+        var templateId = _selectedTemplate?.Id;
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = title(_english),
             AllowMultiple = false,
-            FileTypeFilter = [new FilePickerFileType("Image") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.svg"] }]
+            FileTypeFilter = [new FilePickerFileType("Image") { Patterns = allowSvg
+                ? ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.svg"] : ["*.png", "*.jpg", "*.jpeg", "*.webp"] }]
         });
         var path = files.FirstOrDefault()?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(path)) return;
-        assign(await File.ReadAllBytesAsync(path));
+        var bytes = await File.ReadAllBytesAsync(path);
+        if (_closed || templateId != _selectedTemplate?.Id) return;
+        assign(bytes);
+        UpdatePortraitLabels();
         string fn = Path.GetFileName(path);
         SetStatus(en => status(en, fn));
         Schedule();
@@ -3127,7 +3687,7 @@ internal sealed class MainWindow : Window
                 using var ms = new MemoryStream();
                 PngExport.Write(ms, split.Portrait, 300);
                 _portraitBytes = ms.ToArray();
-                _portraitSelected = true;
+                _stageSelection = StageSelection.FrontPortrait;
             }
             if (split.Background is not null) { using var ms = new MemoryStream(); PngExport.Write(ms, split.Background, 300); _bgBytes = ms.ToArray(); _skinpassBgFileName = Path.GetFileName(path); }
             else _skinpassBgFileName = null;
@@ -3184,13 +3744,32 @@ internal sealed class MainWindow : Window
 
     private void SavePrefs()
     {
+        _prefsDelay.Stop();
         try
         {
             Directory.CreateDirectory(_paths.UserData);
             string id = _selectedTemplate?.Id ?? "ram";
-            File.WriteAllText(PrefsPath, JsonSerializer.Serialize(new UiPrefs(_english, id, _promoBgColor, _nameplateHasHole, _pass2BgOpacity, _lightTheme)));
+            foreach (var (templateId, snapshot) in _savedByTemplate)
+                _logoPlacements[templateId] = StageElementPlacement.LogoPlacement(snapshot);
+            if (_activeTemplateId == id)
+            {
+                bool brand = id is "skinpass" or "hangtag";
+                _logoPlacements[id] = new(ReadOffset(brand ? _brandX : _logoX), ReadOffset(brand ? _brandY : _logoY),
+                    (float)(brand ? _brandScale : _logoScale).Value);
+            }
+            File.WriteAllText(PrefsPath, JsonSerializer.Serialize(new UiPrefs(_english, id, _promoBgColor, _nameplateHasHole,
+                _pass2BgOpacity, _lightTheme, _logoPlacements)));
         }
         catch { }
+
+        static float ReadOffset(TextBox box) => float.TryParse(box.Text, out float value) && float.IsFinite(value) ? value : 0;
+    }
+
+    private void ScheduleLogoPreferences()
+    {
+        if (_closed || _suppressSchedule) return;
+        _prefsDelay.Stop();
+        _prefsDelay.Start();
     }
 
     private static string SafeFileStem(string templateId)

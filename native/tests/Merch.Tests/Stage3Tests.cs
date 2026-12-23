@@ -524,8 +524,9 @@ public sealed class Stage3Tests
         int w = result.Preview.Width;
         Assert.True(result.Preview.Pixels[(2456 * w + (w - 4)) * 4 + 3] > 200);
         Assert.True(result.BackPreview!.Pixels[(2456 * w + 4) * 4 + 3] > 200);
-        byte frontA = result.Preview.Pixels[(2338 * w + (w - 4)) * 4 + 3];
-        byte backA = result.BackPreview.Pixels[(2338 * w + 4) * 4 + 3];
+        // Compare bottom-bar top anti-aliased edge on the non-arch edge (front x=4 vs back x=w-4).
+        byte frontA = result.Preview.Pixels[(2338 * w + 4) * 4 + 3];
+        byte backA = result.BackPreview.Pixels[(2338 * w + (w - 4)) * 4 + 3];
         Assert.Equal(frontA, backA);
     }
 #endif
