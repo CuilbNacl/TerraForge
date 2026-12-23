@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <ApplicationIcon Condition="$(RuntimeIdentifier.StartsWith('win')) Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows')))">../../assets/shared/app-icon.ico</ApplicationIcon>
+    <AssemblyName Condition="'$(MerchAssemblyName)' != ''">$(MerchAssemblyName)</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Merch.Core/Merch.Core.csproj" />
+    <ProjectReference Include="../Merch.Rendering/Merch.Rendering.csproj" />
+    <ProjectReference Include="../Merch.Psd/Merch.Psd.csproj" />
+    <ProjectReference Include="../Merch.Viewport3D/Merch.Viewport3D.csproj" />
+    <PackageReference Include="Avalonia" />
+    <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+  </ItemGroup>
+  <Import Project="../../build/Assets.targets" />
+</Project>

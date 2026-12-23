@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Merch.Core/Merch.Core.csproj" />
+    <ProjectReference Include="../../src/Merch.Rendering/Merch.Rendering.csproj" />
+    <ProjectReference Include="../../src/Merch.Psd/Merch.Psd.csproj" />
+    <ProjectReference Include="../../src/Merch.Viewport3D/Merch.Viewport3D.csproj" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+  </ItemGroup>
+  <Import Project="../../build/Assets.targets" />
+</Project>

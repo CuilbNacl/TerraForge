@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Merch.Core/Merch.Core.csproj" />
+  </ItemGroup>
+</Project>

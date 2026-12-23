@@ -1,0 +1,296 @@
+﻿[
+  {
+    "id": "faction-00",
+    "label": "阿戈尔",
+    "file": "./templates/factions/faction-00.svg",
+    "w": 288.42,
+    "h": 278.02
+  },
+  {
+    "id": "faction-31",
+    "label": "巴别塔",
+    "file": "./templates/factions/faction-31.svg",
+    "w": 644.91,
+    "h": 558.51
+  },
+  {
+    "id": "faction-01",
+    "label": "玻利瓦尔",
+    "file": "./templates/factions/faction-01.svg",
+    "w": 293.04,
+    "h": 293.37
+  },
+  {
+    "id": "faction-39",
+    "label": "彩虹小队",
+    "file": "./templates/factions/faction-39.svg",
+    "w": 367.86,
+    "h": 370.17
+  },
+  {
+    "id": "faction-02",
+    "label": "东",
+    "file": "./templates/factions/faction-02.svg",
+    "w": 226.95,
+    "h": 329.44
+  },
+  {
+    "id": "faction-03",
+    "label": "哥伦比亚",
+    "file": "./templates/factions/faction-03.svg",
+    "w": 344.96,
+    "h": 331.86
+  },
+  {
+    "id": "faction-30",
+    "label": "格拉斯哥帮",
+    "file": "./templates/factions/faction-30.svg",
+    "w": 706.6,
+    "h": 597.34
+  },
+  {
+    "id": "faction-41",
+    "label": "黑钢国际",
+    "file": "./templates/factions/faction-41.svg",
+    "w": 582.52,
+    "h": 411.29
+  },
+  {
+    "id": "faction-25",
+    "label": "红松骑士团",
+    "file": "./templates/factions/faction-25.svg",
+    "w": 240.41,
+    "h": 529.9
+  },
+  {
+    "id": "faction-32",
+    "label": "喀兰贸易",
+    "file": "./templates/factions/faction-32.svg",
+    "w": 550.77,
+    "h": 604.81
+  },
+  {
+    "id": "faction-04",
+    "label": "卡西米尔",
+    "file": "./templates/factions/faction-04.svg",
+    "w": 176.11,
+    "h": 303.55
+  },
+  {
+    "id": "faction-05",
+    "label": "卡兹戴尔",
+    "file": "./templates/factions/faction-05.svg",
+    "w": 333.61,
+    "h": 360.7
+  },
+  {
+    "id": "faction-06",
+    "label": "拉特兰",
+    "file": "./templates/factions/faction-06.svg",
+    "w": 383.53,
+    "h": 357.2
+  },
+  {
+    "id": "faction-07",
+    "label": "莱塔尼亚",
+    "file": "./templates/factions/faction-07.svg",
+    "w": 398.48,
+    "h": 313.94
+  },
+  {
+    "id": "faction-23",
+    "label": "莱茵生命",
+    "file": "./templates/factions/faction-23.svg",
+    "w": 717.57,
+    "h": 408.1
+  },
+  {
+    "id": "faction-08",
+    "label": "雷姆必拓",
+    "file": "./templates/factions/faction-08.svg",
+    "w": 512.1,
+    "h": 193.69
+  },
+  {
+    "id": "faction-18",
+    "label": "鲤氏侦探事务所",
+    "file": "./templates/factions/faction-18.svg",
+    "w": 366.25,
+    "h": 483
+  },
+  {
+    "id": "faction-19",
+    "label": "龙门近卫局",
+    "file": "./templates/factions/faction-19.svg",
+    "w": 294.71,
+    "h": 492.69
+  },
+  {
+    "id": "faction-37",
+    "label": "罗德岛（空心）",
+    "file": "./templates/factions/faction-37.svg",
+    "w": 594.14,
+    "h": 504.77
+  },
+  {
+    "id": "faction-24",
+    "label": "罗德岛（实心）",
+    "file": "./templates/factions/faction-24.svg",
+    "w": 709.24,
+    "h": 600.96
+  },
+  {
+    "id": "faction-40",
+    "label": "罗德岛-精英干员",
+    "file": "./templates/factions/faction-40.svg",
+    "w": 447.92,
+    "h": 447.92
+  },
+  {
+    "id": "faction-26",
+    "label": "米诺斯",
+    "file": "./templates/factions/faction-26.svg",
+    "w": 569.72,
+    "h": 536.35
+  },
+  {
+    "id": "faction-34",
+    "label": "企鹅物流",
+    "file": "./templates/factions/faction-34.svg",
+    "w": 615.68,
+    "h": 859.86
+  },
+  {
+    "id": "faction-09",
+    "label": "萨尔贡",
+    "file": "./templates/factions/faction-09.svg",
+    "w": 336.36,
+    "h": 267.62
+  },
+  {
+    "id": "faction-10",
+    "label": "萨米",
+    "file": "./templates/factions/faction-10.svg",
+    "w": 320.24,
+    "h": 320.34
+  },
+  {
+    "id": "faction-29",
+    "label": "深海猎人",
+    "file": "./templates/factions/faction-29.svg",
+    "w": 510.81,
+    "h": 455.15
+  },
+  {
+    "id": "faction-33",
+    "label": "使徒",
+    "file": "./templates/factions/faction-33.svg",
+    "w": 449.93,
+    "h": 822.65
+  },
+  {
+    "id": "faction-11",
+    "label": "维多利亚",
+    "file": "./templates/factions/faction-11.svg",
+    "w": 345.97,
+    "h": 269.21
+  },
+  {
+    "id": "faction-12",
+    "label": "乌萨斯",
+    "file": "./templates/factions/faction-12.svg",
+    "w": 345.5,
+    "h": 246.09
+  },
+  {
+    "id": "faction-35",
+    "label": "乌萨斯学生自治团",
+    "file": "./templates/factions/faction-35.svg",
+    "w": 519.73,
+    "h": 519.59
+  },
+  {
+    "id": "faction-13",
+    "label": "汐斯塔",
+    "file": "./templates/factions/faction-13.svg",
+    "w": 397.02,
+    "h": 344.02
+  },
+  {
+    "id": "faction-14",
+    "label": "谢拉格",
+    "file": "./templates/factions/faction-14.svg",
+    "w": 341.76,
+    "h": 342.19
+  },
+  {
+    "id": "faction-22",
+    "label": "行动预备组A1",
+    "file": "./templates/factions/faction-22.svg",
+    "w": 508.01,
+    "h": 461.35
+  },
+  {
+    "id": "faction-21",
+    "label": "行动预备组A4",
+    "file": "./templates/factions/faction-21.svg",
+    "w": 508.38,
+    "h": 461.68
+  },
+  {
+    "id": "faction-20",
+    "label": "行动预备组A6",
+    "file": "./templates/factions/faction-20.svg",
+    "w": 507.24,
+    "h": 460.65
+  },
+  {
+    "id": "faction-38",
+    "label": "行动组A4",
+    "file": "./templates/factions/faction-38.svg",
+    "w": 372.05,
+    "h": 374.39
+  },
+  {
+    "id": "faction-15",
+    "label": "叙拉古",
+    "file": "./templates/factions/faction-15.svg",
+    "w": 359.25,
+    "h": 395.7
+  },
+  {
+    "id": "faction-16",
+    "label": "炎",
+    "file": "./templates/factions/faction-16.svg",
+    "w": 311.08,
+    "h": 360.48
+  },
+  {
+    "id": "faction-27",
+    "label": "炎-龙门",
+    "file": "./templates/factions/faction-27.svg",
+    "w": 420.09,
+    "h": 484.2
+  },
+  {
+    "id": "faction-28",
+    "label": "炎-岁",
+    "file": "./templates/factions/faction-28.svg",
+    "w": 604.03,
+    "h": 527.96
+  },
+  {
+    "id": "faction-17",
+    "label": "伊比利亚",
+    "file": "./templates/factions/faction-17.svg",
+    "w": 559.64,
+    "h": 343.67
+  },
+  {
+    "id": "faction-36",
+    "label": "S.W.E.E.P.",
+    "file": "./templates/factions/faction-36.svg",
+    "w": 725.77,
+    "h": 785.62
+  }
+]

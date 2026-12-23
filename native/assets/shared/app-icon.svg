@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Pure flat obsidian base (zero noise, zero border clutter, zero gradients) -->
+  <rect x="0" y="0" width="1024" height="1024" rx="224" ry="224" fill="#111318"/>
+
+  <!-- Back acrylic slab: clean cyan with chamfered corner -->
+  <polygon points="384,158 762,158 830,226 830,866 384,866" fill="#0eb1f4"/>
+
+  <!-- Front pass card: crisp white with signature 45° bottom-right chamfer -->
+  <polygon points="194,196 664,196 664,748 546,866 194,866" fill="#eef1f7"/>
+
+  <!-- Punched lanyard slot -->
+  <rect x="354" y="264" width="150" height="40" rx="20" ry="20" fill="#111318"/>
+
+  <!-- Single bold geometric emblem (clean Arknights tactical peak + lime diamond) -->
+  <polygon points="274,648 429,408 584,648 494,648 429,544 364,648" fill="#111318"/>
+  <polygon points="429,588 486,645 429,702 372,645" fill="#dce16a"/>
+</svg>

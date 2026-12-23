@@ -1,0 +1,15 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Version>2.0.0</Version>
+    <MerchEdition Condition="'$(MerchEdition)' == ''">Lite</MerchEdition>
+    <DefineConstants Condition="'$(MerchEdition)' == 'Lite'">$(DefineConstants);EDITION_LITE</DefineConstants>
+    <DefineConstants Condition="'$(MerchEdition)' != 'Lite'">$(DefineConstants);EDITION_FULL</DefineConstants>
+    <BaseOutputPath>bin/$(MerchEdition)/</BaseOutputPath>
+    <BaseIntermediateOutputPath>obj/$(MerchEdition)/</BaseIntermediateOutputPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
+  </PropertyGroup>
+</Project>

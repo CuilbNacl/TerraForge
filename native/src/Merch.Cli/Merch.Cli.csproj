@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Merch.Core/Merch.Core.csproj" />
+    <ProjectReference Include="../Merch.Rendering/Merch.Rendering.csproj" />
+    <ProjectReference Include="../Merch.Psd/Merch.Psd.csproj" />
+  </ItemGroup>
+  <Import Project="../../build/Assets.targets" />
+</Project>

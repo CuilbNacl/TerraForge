@@ -2,65 +2,64 @@
   <a href="README.md">简体中文</a> | <strong>English</strong>
 </p>
 
-# Arknights Merch Generator (Lite v1.5 · 600 DPI)
+<p align="center">
+  <img src="native/assets/shared/app-icon.png" alt="TerraForge Lite Icon" width="96" />
+</p>
 
-A **600 DPI print-grade custom merch generator** for *Arknights* fans and personal self-printing. 100% client-side local browser rendering — supports **instant online use (zero download)** and **offline portable ZIP**, featuring built-in merch templates, an E2 Pen Cutout Studio, real-time 3D acrylic preview, 6-layer print inspection, one-click layered PSD export, and **live ZH / EN bilingual UI**.
+# TerraForge Lite v2.0 (formerly Arknights Merch Generator Lite)
+
+A **600 DPI print-grade native desktop custom merch generator (Lite Edition)** for *Arknights* fans and personal self-printing. Rebuilt from scratch in **C# / .NET 10 + Avalonia + SkiaSharp + HarfBuzzSharp + OpenGL / Direct3D 11** — **zero browser, zero WebView2, zero Electron** — featuring real GPU 3D acrylic bevel & refraction preview, smooth 20000×20000 portrait editing, exact factory `.ai` Bezier die-lines, and 600 DPI layered PSD export.
 
 ![Cover Preview](preview/00_cover.jpg)
 
 ---
 
-## Online Access & Offline Download
+## Downloads (Lite Edition)
 
-- **Web Edition (GitHub Pages)**: 👉 **[Launch Online Now](https://cuilbnacl.github.io/arknights-merch-generator/)** (all images are processed 100% locally in your browser; nothing is uploaded).
-- **Offline Portable Edition (Releases)**: Go to the **[Releases page](https://github.com/CuilbNacl/arknights-merch-generator/releases)**, download `明日方舟周边生成器-精简版v1.5.zip`, extract, and double-click `启动生成器.bat` to run offline.
-- **Standalone Desktop Suite (Vector Editor + PSD/AI Template Studio + Built-in Generator)**: 👉 **[AKMT Vector Studio Desktop](https://github.com/CuilbNacl/akmt-vector-studio/releases)** (Windows WebView2 standalone edition — design custom `.akmt` templates from PSD/AI and send them straight to the generator).
-  > **Tip**: Keep the popped-up console window open while using the offline portable edition; Chrome or Edge is recommended. Click **`EN / 中`** in the top bar anytime to switch languages.
+Grab packages from the **[Releases page](https://github.com/CuilbNacl/arknights-merch-generator/releases)**:
 
----
+| Platform | Package | Notes |
+| --- | --- | --- |
+| **Windows x64 (Installer)** | `TerraForge-Lite-v2.0-Setup-win-x64.exe` | **Recommended**. Custom install path (non-system drive default), zero C: drive leftovers, clean uninstall (keep or wipe user data) |
+| **Windows x64 (Portable)** | `明日方舟周边生成器-v2.0-精简版-win-x64.zip` | Extract and run, no installation required |
+| **Linux / macOS (Planned)** | `AppImage` / `tar.gz` / `DMG` | Cross-platform scripts & GitHub Actions workflow included; macOS packages will be unsigned/ad-hoc initially |
 
-## Key Features
-
-- **4 Built-in Templates + External `.akmt` Template Import**: Includes **RAM Stick**, **Pass · E1**, **Pass · E2**, and **Pass · Elite** templates, plus `.akmt` external template package import (persisted locally; portable edition also auto-loads `.akmt` files dropped in `external-templates/`).
-- **E2 Dedicated "Cutout Studio"**: Built-in Pen tool `(P)`, boolean path operations (Unite / Subtract / Intersect / Exclude), red-mask / subject / background live inspection, and template overlay preview — separate full E2 illustrations into "solid white-ink character + translucent background" without opening Photoshop.
-- **Real-Time 3D Acrylic Preview**: Realistic 4mm acrylic thickness simulation with 360° orbit, lighting controls, and transparent-background 3D promo PNG export.
-- **6-Layer Print Check & 600 DPI Export**: Toggle white ink, front/back print layers, and die-cut lines individually; export promo PNGs and **600 DPI layered print-ready PSDs** in one click.
+- **Legacy Online Web Edition (v1.x)**: 👉 **[Launch in Browser](https://cuilbnacl.github.io/arknights-merch-generator/)** (`docs/` remains online for quick browser use; new development happens on v2.0 native).
 
 ---
 
-## Changelog (v1.5 · 2026-12-13)
+## Key Features in v2.0 (Lite)
 
-- **Live ZH / EN Bilingual UI**: Added one-click `EN / 中` toggle in the top bar for instant lossless Chinese/English switching (auto-saved in browser storage).
-- **English Documentation**: Added `README_EN.md` with bilingual switcher and bilingual Release notes.
-
-### v1.4 Highlights
-- Upgraded `.akmt` external template support (auto-fit text, dual-size Alter subtitle, noise gradient, adaptive/stretch barcodes).
-- Fixed empty transform box appearing when clicking blank artboard before uploading a portrait.
-- Switched to relative asset paths + code splitting for GitHub Pages and added flat Arknights app icon.
+- **True Native Architecture**: `.NET 10` + `Avalonia` + `SkiaSharp` + `HarfBuzzSharp` with shared rendering/export engine across Windows, Linux, and macOS.
+- **4 Core Templates + External `.akmt` Import**: Includes **RAM Stick**, **Pass · E1**, **Pass · E2**, and **Pass · Elite** (6 bundled fonts), plus `.akmt` external template package import.
+- **Photoshop-Grade Canvas & 20K Portraits**: Spacebar/middle-mouse pan, Alt+wheel zoom, rulers/guides/snapping, 8-handle free transform (rotate, H/V flip, Shift unlock aspect), backed by streaming PNG downsampling for smooth 20000×20000 images.
+- **GPU-Accelerated 3D Acrylic Preview**: Dual independent/synced rotation, soft studio shadows (13-tap Gaussian backdrop + floating text/line ghosts), exact `.ai` Bezier die-lines (rounded corners + PASS 45° chamfer), **front-only micro-bevel + side-wall TIR refraction**, adaptive/fixed contour backgrounds, and transparent 3D PNG export.
+- **PS-Style Color Picker & Dynamic Gradient Swatches**: SB square + Hue strip + HEX + Windows global eyedropper (default ON), plus persistent diagonal gradient swatches.
+- **Print-Ready Export**: Promo sheets, per-layer print inspection, 600 DPI 8-bit/16-bit layered PSD import/export, Pen Cutout Studio, and inline numeric input for every slider.
 
 ---
 
-## Visual Walkthrough
+## Repository Layout & Local Build (Lite)
 
-### 1. Multi-Template Switcher & Workspace Overview
-![Templates Overview](preview/02_templates.jpg)
+- `native/`: **TerraForge Lite v2.0** native source, scripts, `assets/` (4 Lite templates / 6 fonts), and unit tests.
+- `docs/`: Legacy v1.x static web app (GitHub Pages).
+- `native/ci/release-v2.yml`: Three-platform Lite build, test, and Release workflow template (move to `.github/workflows/release-v2.yml` to enable).
 
-### 2. Pass · E1 & 3D Acrylic Preview
-Upload a portrait to drag/scale directly on canvas; the back silhouette syncs automatically with customizable colors and 3D inspection:
-![Pass E1 3D Preview](preview/03_pass1_3d.jpg)
+```powershell
+# Windows local test & package (.NET 10 SDK + Inno Setup 6)
+cd native
+dotnet restore Arknights.Merch.Native.sln -p:MerchEdition=Lite
+dotnet test Arknights.Merch.Native.sln -c Release --no-restore -p:MerchEdition=Lite
+./scripts/build-installer.ps1 -Edition lite
+./scripts/publish-portable.ps1 -Edition lite -Runtime win-x64
+```
 
-### 3. Pass · E2 & Pen Cutout Studio
-Trace the character subject with the Pen tool `(P)` in Cutout Studio to separate layers and apply to Pass · E2 in one click:
-![Cutout Studio](preview/04_cutout.jpg)
-
-Resulting 3D double-layer translucent acrylic effect:
-![Pass E2 3D Preview](preview/05_pass2_3d.jpg)
-
-### 4. 6-Layer Print Check & One-Click Export
-![Print Check & Export](preview/06_export.jpg)
-
-### 5. Final 600 DPI Print Comparison
-![Final Showcase](preview/07_showcase.jpg)
+```bash
+# Linux / macOS Lite packaging scripts (run natively or via GitHub Actions)
+cd native
+./scripts/build-linux.sh lite linux-x64
+./scripts/build-macos.sh lite osx-arm64
+```
 
 ---
 

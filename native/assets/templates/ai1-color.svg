@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144.567 351.496">
+  <defs>
+    <clipPath id="clip_1"><path d="M0 351.496 L144.567 351.496 L144.567 0 L0 0 Z" clip-rule="nonzero" transform="matrix(1 0 0 1 0 0)"/></clipPath>
+    <clipPath id="clip_2"><path d="M0 351.496 L0 0 L11.775 0 L23.549 0 L23.549 351.496 Z" clip-rule="nonzero" transform="matrix(1 0 0 1 0 0)"/></clipPath>
+    <linearGradient id="grad_1" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1" y2="0" gradientTransform="matrix(0 -344.2122498 -344.2122498 0 11.7746754 347.2099915)">
+          <stop offset="0%" stop-color="{{COLOR_TOP}}"/>
+          <stop offset="100%" stop-color="{{COLOR_BOTTOM}}"/>
+        </linearGradient>
+    <clipPath id="clip_3"><path d="M0 351.496 L144.567 351.496 L144.567 0 L0 0 Z" clip-rule="nonzero" transform="matrix(1 0 0 1 0 0)"/></clipPath>
+    <clipPath id="clip_4"><path d="M0 351.496 L144.567 351.496 L144.567 0 L0 0 Z" clip-rule="nonzero" transform="matrix(1 0 0 1 0 0)"/></clipPath>
+    <clipPath id="clip_5"><path d="M0 351.496 L144.567 351.496 L144.567 0 L0 0 Z" clip-rule="nonzero" transform="matrix(1 0 0 1 0 0)"/></clipPath>
+  </defs>
+  <g transform="translate(0, 351.496) scale(1, -1)">
+    <g clip-path="url(#clip_2)"><rect x="-1000" y="-1000" width="3000" height="3000" fill="url(#grad_1)" fill-opacity="1"/></g>
+  </g>
+</svg>

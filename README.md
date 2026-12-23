@@ -2,71 +2,67 @@
   <strong>简体中文</strong> | <a href="README_EN.md">English</a>
 </p>
 
-# 明日方舟周边生成器（精简版 v1.5 · 600 DPI）
+<p align="center">
+  <img src="native/assets/shared/app-icon.png" alt="TerraForge Lite Icon" width="96" />
+</p>
 
-一款面向《明日方舟》同人 / 自印玩家的 **600 DPI 印刷级周边生成工具**。纯前端本地浏览器运算，支持**在线免下载直接使用**与**离线压缩包本地运行**，内置多款周边模板、钢笔抠图工作台、3D 亚克力实时预览与 6 层印刷用 PSD 一键导出。
+# TerraForge Lite · 泰拉造物工坊 精简版 v2.0（原 明日方舟周边生成器）
+
+一款面向《明日方舟》同人 / 自印玩家的 **600 DPI 印刷级原生桌面周边生成工具（精简版）**。v2.0 使用 **C# / .NET 10 + Avalonia + SkiaSharp + HarfBuzzSharp + OpenGL / Direct3D 11** 完全原生重写，**零浏览器、零 WebView2、零 Electron**，支持真 GPU 加速 3D 亚克力倒角与折射预览、20000×20000 超高清立绘流畅拖拽、工厂级 `.ai` 贝塞尔刀线与 600 DPI 分层印刷 PSD 导出。
 
 ![封面预览](preview/00_cover.jpg)
 
 ---
 
-## 在线体验与离线下载
+## 下载与版本说明
 
-- **在线网页版（GitHub Pages）**：👉 **[点击这里直接在线使用](https://cuilbnacl.github.io/arknights-merch-generator/)**（所有图片均在本地浏览器内处理，不上传服务器）。
-- **离线本地版（Releases）**：前往 **[Releases 页面](https://github.com/CuilbNacl/arknights-merch-generator/releases)** 下载 `明日方舟周边生成器-精简版v1.5.zip`，解压后双击 `启动生成器.bat` 即可离线运行。
-- **独立桌面端（矢量编辑 + PSD/AI 模板制作器 + 内置生成器）**：👉 **[AKMT Vector Studio 桌面版](https://github.com/CuilbNacl/akmt-vector-studio/releases)**（Windows WebView2 独立免安装版，支持自制 `.akmt` 模板并一键试做）。
-  > **提示**：离线版运行期间请保持弹出的黑色命令行窗口处于开启状态，关闭即停止本地服务；建议使用 Chrome / Edge 浏览器。
+前往 **[Releases 页面](https://github.com/CuilbNacl/arknights-merch-generator/releases)** 下载 **TerraForge Lite（精简版）**：
 
----
+| 平台 | 文件 | 说明 |
+| --- | --- | --- |
+| **Windows x64（安装版）** | `TerraForge-Lite-v2.0-Setup-win-x64.exe` | **推荐**。自定义安装路径（默认非系统盘）、所有依赖与用户数据均在安装目录内、零 C 盘残留，卸载支持保留数据或彻底清理 |
+| **Windows x64（便携版）** | `明日方舟周边生成器-v2.0-精简版-win-x64.zip` | 解压即用，免安装 |
+| **Linux / macOS（筹备中）** | `AppImage` / `tar.gz` / `DMG` | 仓库已内置跨平台脚本与 GitHub Actions 工作流，后续按需发布（macOS 将为未公证实验版） |
 
-## 核心特性
-
-- **4 款内置模板 + 外部 `.akmt` 模板导入**：内置内存条、通行证·精一、通行证·精二、通行证·精英干员 4 款模板，并支持直接导入由模板制作器导出的 `.akmt` 外部模板包（本地持久化保存；离线便携版也可直接放入 `external-templates/` 文件夹自动加载）。
-- **精二专用「抠图工作台」**：内置钢笔工具 `(P)`、布尔运算（合并 / 减去 / 交叉 / 排除）、红膜 / 人物层 / 背景层实时检视与模板参考预览，无需打开 Photoshop 即可把完整精二立绘分离为「人物实色白墨 + 背景半透明无白墨」双层结构。
-- **3D 亚克力实时预览**：4mm 真实厚度模拟，支持 360° 拖拽旋转、光照调节与透明底 3D 宣传图导出。
-- **印刷 6 层检查与高清导出**：支持逐层开关核对白墨、正反彩印与刀版线，支持一键导出宣传图 PNG 与 **600 DPI 标准分层印刷 PSD**。
+- **旧版在线网页版（v1.x）**：👉 **[点击在线体验（浏览器本地运算）](https://cuilbnacl.github.io/arknights-merch-generator/)**（保留 `docs/` 供免下载快速试用，新功能仅在 v2.0 原生版维护）。
 
 ---
 
-## v1.5 更新日志（2026-12-13）
+## v2.0 核心特性（精简版）
 
-- **中英双语实时切换（`EN / 中`）**：顶部工具栏新增一键中英双语切换按钮，覆盖侧边栏、多模板标签、3D 预览、抠图工作台、印刷检查与底部状态栏，自动记忆语言偏好。
-- **双语文档与发布页**：新增 `README_EN.md` 英文说明与顶部中英切换入口，Releases 说明同步支持中英双语。
-
-## v1.4 更新日志（2026-12-13）
-
-- **外部模板包支持升级**：支持导入与管理 `.akmt` 外部模板包，完整兼容自适应文字、异格双字号后缀、杂色渐变与自适应/拉伸双模式（`adaptive` / `stretch`）条形码渲染。
-- **交互与体验修复**：
-  - 修复未上传立绘时点击空白卡面误显示占位变换框并进入拖拽状态的问题；
-  - 底部状态提示条改为居中悬浮不遮挡操作按钮，禁止工具栏与模板切换条误选文本；
-- **架构与加载优化**：
-  - 全量静态模板与字体资源改用相对路径，并启用 `three / psd / react` 代码分块，兼容 GitHub Pages 子路径部署并加快首次打开速度；
-  - 离线便携版服务端 `server.ps1` 增加 `.wasm` MIME 支持与 `index.html` 禁缓存头，避免版本更新后浏览器加载旧缓存；
-  - 更换全新扁平化明日方舟主题应用图标。
+- **真正原生架构（零浏览器套壳）**：`.NET 10` + `Avalonia` + `SkiaSharp` + `HarfBuzzSharp`，启动快、内存占用低，并支持从源代码编译 Windows / Linux / macOS 三平台 Lite 版本。
+- **4 套内置模板 + 外部 `.akmt` 模板导入**：内置 `内存条`、`通行证·精一`、`通行证·精二`、`通行证·精英干员` 4 套常用模板（共 6 套核心字体），并支持导入 `.akmt` 外部模板包。
+- **PS 级画布交互与 20K 立绘流畅变换**：空格/中键抓手平移、Alt+滚轮缩放、标尺参考线与吸附、8 控制点自由变换框（旋转、水平/垂直翻转、按住 Shift 解除等比），底层流式 PNG 降采样确保 20000×20000 超高清立绘不卡顿。
+- **GPU 加速 3D 亚克力预览**：
+  - 正反双面独立/同步旋转、默认 30% 柔光棚拍（13 采样双环高斯投影 + 文字/细线层投影）；
+  - 真实工厂 `.ai` 贝塞尔刀线（圆角与通行证右下角 45° 斜切准确还原）、**仅正面微倒角 + 侧面全反射（TIR）折射**；
+  - 亮色自适应 / 暗色固定等高线背景、纯色/透明/自定义背景，支持一键导出透明底 3D 宣传图。
+- **PS 风格调色盘与动态渐变色板**：明度色块 + 色相条 + HEX + Windows 默认开启的全屏吸色管；主题配色支持对角双色圆角矩形渐变色板自动记忆与管理。
+- **全能导出与印刷核对**：宣传拼版、逐层开关印刷检查、600 DPI 8-bit/16-bit 分层 PSD 读取与导出、钢笔抠图工作台、全部滑块支持直接输入数字精确微调。
 
 ---
 
-## 快速上手预览
+## 仓库结构与本地构建（Lite）
 
-### 1. 多模板切换与界面总览
-![模板总览](preview/02_templates.jpg)
+- `native/`：**TerraForge Lite v2.0** 原生桌面版源码、脚本、`assets/`（精简版 4 模板 / 6 字体）与单元测试。
+- `docs/`：保留 v1.x 在线网页版静态站点（GitHub Pages）。
+- `native/ci/release-v2.yml`：三平台 Lite 自动构建、单元测试与 Release 工作流模板（移至 `.github/workflows/release-v2.yml` 即可启用）。
 
-### 2. 通行证·精一制作与 3D 亚克力预览
-上传立绘后可直接拖拽调整构图，系统自动同步生成背面干员剪影，支持自由配色与 3D 双面检视：
-![精一 3D 预览](preview/03_pass1_3d.jpg)
+```powershell
+# Windows 本地测试与打包（需要 .NET 10 SDK 与 Inno Setup 6）
+cd native
+dotnet restore Arknights.Merch.Native.sln -p:MerchEdition=Lite
+dotnet test Arknights.Merch.Native.sln -c Release --no-restore -p:MerchEdition=Lite
+./scripts/build-installer.ps1 -Edition lite
+./scripts/publish-portable.ps1 -Edition lite -Runtime win-x64
+```
 
-### 3. 通行证·精二与「抠图工作台」
-在「抠图工作台」中使用钢笔工具 `(P)` 圈选人物主体并闭合路径，即可一键分离并应用至「通行证·精二」：
-![抠图工作台](preview/04_cutout.jpg)
-
-应用后的精二 3D 亚克力双层半透明层次效果：
-![精二 3D 效果](preview/05_pass2_3d.jpg)
-
-### 4. 印刷 6 层检查与一键导出
-![印刷检查与导出](preview/06_export.jpg)
-
-### 5. 最终成品对比（600 DPI 导出效果）
-![成品对比](preview/07_showcase.jpg)
+```bash
+# Linux / macOS Lite 打包脚本（在对应平台或 GitHub Actions 中运行）
+cd native
+./scripts/build-linux.sh lite linux-x64
+./scripts/build-macos.sh lite osx-arm64
+```
 
 ---
 

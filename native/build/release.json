@@ -1,0 +1,21 @@
+{
+  "productName": "TerraForge Lite",
+  "productNameZh": "泰拉造物工坊 精简版",
+  "version": "2.0.0",
+  "versionTag": "v2.0",
+  "targetFramework": "net10.0",
+  "defaultEdition": "lite",
+  "editions": {
+    "lite": {
+      "msbuildEdition": "Lite",
+      "assemblyName": "TerraForgeLite",
+      "displayName": "TerraForge Lite",
+      "displayNameZh": "泰拉造物工坊 精简版",
+      "bundleId": "io.github.cuilbnacl.terraforge.lite",
+      "appId": "{9C5D7E2A-4B18-4F91-B320-6D8F41C3E202}",
+      "expectedFonts": 6,
+      "expectsSourceHanSerif": false,
+      "expectedTemplates": 4
+    }
+  }
+}

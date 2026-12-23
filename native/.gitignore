@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+TestResults/
+artifacts/
+artifacts-stage*/
+release_package/
+.DS_Store
+Thumbs.db

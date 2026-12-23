@@ -1,6 +1,14 @@
 # Keep release zip staging out of the Git repository tree
-# (Upload release_package/*.zip manually to GitHub Releases instead)
+# (Upload release_package/*.zip / *.exe manually or via GitHub Actions to Releases)
 release_package/
+**/release_package/
 _release_stage/
+**/bin/
+**/obj/
+**/artifacts-stage*/
+**/TestResults/
+.vs/
+*.user
+*.suo
 .DS_Store
 Thumbs.db

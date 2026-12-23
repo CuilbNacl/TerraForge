@@ -1,0 +1,198 @@
+{
+  "sharedFonts": [
+    "AcuminVariableConcept.otf",
+    "BebasNeue-Bold.otf",
+    "Gilroy-ExtraBold.otf",
+    "MiSansVF.ttf",
+    "Northwell.ttf",
+    "Novecentowide-Bold.otf"
+  ],
+  "templates": [
+    {
+      "id": "ram",
+      "chineseName": "内存条",
+      "englishName": "RAM Stick",
+      "editions": [
+        "full",
+        "lite"
+      ],
+      "width": 1205,
+      "height": 2929,
+      "artboardW": 144.567,
+      "artboardH": 351.496,
+      "thicknessMm": 4,
+      "dpi": 600,
+      "privateFonts": []
+    },
+    {
+      "id": "pass1",
+      "chineseName": "通行证·精一",
+      "englishName": "Pass · E1",
+      "editions": [
+        "full",
+        "lite"
+      ],
+      "width": 1275,
+      "height": 2457,
+      "artboardW": 153.071,
+      "artboardH": 294.803,
+      "thicknessMm": 4,
+      "dpi": 600,
+      "privateFonts": []
+    },
+    {
+      "id": "pass2",
+      "chineseName": "通行证·精二",
+      "englishName": "Pass · E2",
+      "editions": [
+        "full",
+        "lite"
+      ],
+      "width": 1275,
+      "height": 2457,
+      "artboardW": 153.071,
+      "artboardH": 294.803,
+      "thicknessMm": 4,
+      "dpi": 600,
+      "privateFonts": []
+    },
+    {
+      "id": "elite",
+      "chineseName": "通行证·精英干员",
+      "englishName": "Pass · Elite",
+      "editions": [
+        "full",
+        "lite"
+      ],
+      "width": 1275,
+      "height": 2457,
+      "artboardW": 153.071,
+      "artboardH": 294.803,
+      "thicknessMm": 4,
+      "dpi": 600,
+      "privateFonts": []
+    },
+    {
+      "id": "as25",
+      "chineseName": "通行证·25音律",
+      "englishName": "Pass · 2025 Ambience Synesthesia",
+      "editions": [
+        "full"
+      ],
+      "width": 1275,
+      "height": 2457,
+      "artboardW": 153.071,
+      "artboardH": 294.803,
+      "thicknessMm": 4,
+      "dpi": 600,
+      "privateFonts": []
+    },
+    {
+      "id": "badge",
+      "chineseName": "干员工牌",
+      "englishName": "Operator Badge",
+      "editions": [
+        "full"
+      ],
+      "width": 1370,
+      "height": 2150,
+      "artboardW": 164.409,
+      "artboardH": 257.953,
+      "thicknessMm": 2,
+      "dpi": 600,
+      "privateFonts": []
+    },
+    {
+      "id": "card",
+      "chineseName": "亚克力名片",
+      "englishName": "Acrylic Card",
+      "editions": [
+        "full"
+      ],
+      "width": 1984,
+      "height": 1276,
+      "artboardW": 238.11,
+      "artboardH": 153.071,
+      "thicknessMm": 2,
+      "dpi": 600,
+      "privateFonts": []
+    },
+    {
+      "id": "endfield",
+      "chineseName": "通行证·终末地",
+      "englishName": "Pass · Endfield",
+      "editions": [
+        "full"
+      ],
+      "width": 1275,
+      "height": 2457,
+      "artboardW": 153.071,
+      "artboardH": 294.803,
+      "thicknessMm": 4,
+      "dpi": 600,
+      "privateFonts": []
+    },
+    {
+      "id": "floppy",
+      "chineseName": "软盘挂件",
+      "englishName": "Floppy Disk Keychain",
+      "editions": [
+        "full"
+      ],
+      "width": 2220,
+      "height": 2315,
+      "artboardW": 266.457,
+      "artboardH": 277.795,
+      "thicknessMm": 2,
+      "dpi": 600,
+      "privateFonts": []
+    },
+    {
+      "id": "hangtag",
+      "chineseName": "时装吊牌",
+      "englishName": "Outfit Hangtag",
+      "editions": [
+        "full"
+      ],
+      "width": 2102,
+      "height": 2457,
+      "artboardW": 252.283,
+      "artboardH": 294.803,
+      "thicknessMm": 2,
+      "dpi": 600,
+      "privateFonts": []
+    },
+    {
+      "id": "nameplate",
+      "chineseName": "干员名札",
+      "englishName": "Nameplate",
+      "editions": [
+        "full"
+      ],
+      "width": 2117,
+      "height": 1370,
+      "artboardW": 253.984,
+      "artboardH": 164.409,
+      "thicknessMm": 2,
+      "dpi": 600,
+      "privateFonts": []
+    },
+    {
+      "id": "skinpass",
+      "chineseName": "通行证·时装",
+      "englishName": "Pass · Outfit",
+      "editions": [
+        "full"
+      ],
+      "width": 1275,
+      "height": 2457,
+      "artboardW": 153.071,
+      "artboardH": 294.803,
+      "thicknessMm": 4,
+      "dpi": 600,
+      "privateFonts": [
+        "SourceHanSerifSC-Bold.otf"
+      ]
+    }
+  ]
+}

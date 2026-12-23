@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Merch.Core/Merch.Core.csproj" />
+    <PackageReference Include="SkiaSharp" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Win32" />
+    <PackageReference Include="SkiaSharp.NativeAssets.macOS" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" />
+    <PackageReference Include="HarfBuzzSharp" />
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.Win32" />
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.macOS" />
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.Linux" />
+    <PackageReference Include="Svg.Skia" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MerchEdition)' == 'Lite'">
+    <Compile Remove="Templates/BuiltIn/As25Renderer.cs;Templates/BuiltIn/FullTemplateArtwork.cs;Templates/BuiltIn/CardRenderer.cs;Templates/BuiltIn/EndfieldRenderer.cs;Templates/BuiltIn/SkinpassRenderer.cs;Templates/BuiltIn/BadgeRenderer.cs;Templates/BuiltIn/NameplateRenderer.cs;Templates/BuiltIn/FloppyRenderer.cs;Templates/BuiltIn/HangtagRenderer.cs" />
+  </ItemGroup>
+</Project>

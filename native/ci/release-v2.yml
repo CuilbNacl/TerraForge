@@ -1,0 +1,156 @@
+name: Release TerraForge Lite v2
+
+on:
+  # Uncomment when ready to auto-build all 3 platforms on future v2.x tags:
+  # push:
+  #   tags:
+  #     - 'v2.*'
+  workflow_dispatch:
+    inputs:
+      build_windows:
+        description: 'Build Windows (win-x64) Lite installer & portable ZIP'
+        required: false
+        default: true
+        type: boolean
+      build_linux:
+        description: 'Build Linux (linux-x64) Lite AppImage & tar.gz'
+        required: false
+        default: true
+        type: boolean
+      build_macos:
+        description: 'Build macOS (osx-arm64) Lite DMG (unsigned/ad-hoc)'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  windows:
+    name: Windows Lite (win-x64)
+    if: github.event_name == 'push' || inputs.build_windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: native
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Run Lite unit tests
+        run: |
+          dotnet restore Arknights.Merch.Native.sln -p:MerchEdition=Lite
+          dotnet test Arknights.Merch.Native.sln -c Release --no-restore -p:MerchEdition=Lite
+      - name: Ensure Inno Setup 6
+        run: |
+          $iscc = @(
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup --yes --no-progress
+          }
+      - name: Build Lite installer & portable ZIP
+        run: |
+          ./scripts/build-installer.ps1 -Edition lite
+          ./scripts/publish-portable.ps1 -Edition lite -Runtime win-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows-x64-lite
+          path: |
+            native/release_package/TerraForge-Lite-*-Setup-win-x64.exe
+            native/release_package/*-精简版-win-x64.zip
+          if-no-files-found: error
+
+  linux:
+    name: Linux Lite (linux-x64)
+    if: github.event_name == 'push' || inputs.build_linux
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install native build/runtime libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1 libgl1 libx11-6 libice6 libsm6 libfreetype6 file curl
+      - name: Run Lite unit tests
+        run: |
+          dotnet restore Arknights.Merch.Native.sln -p:MerchEdition=Lite
+          dotnet test Arknights.Merch.Native.sln -c Release --no-restore -p:MerchEdition=Lite
+      - name: Install appimagetool
+        run: |
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o /tmp/appimagetool
+          chmod +x /tmp/appimagetool
+          sudo mv /tmp/appimagetool /usr/local/bin/appimagetool
+      - name: Package Linux Lite tar.gz & AppImage
+        run: |
+          chmod +x scripts/build-linux.sh
+          ./scripts/build-linux.sh lite linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-x64-lite
+          path: |
+            native/release_package/TerraForge-Lite-*.AppImage
+            native/release_package/TerraForge-Lite-*.tar.gz
+          if-no-files-found: error
+
+  macos:
+    name: macOS Lite (osx-arm64)
+    if: github.event_name == 'push' || inputs.build_macos
+    runs-on: macos-14
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Run Lite unit tests
+        run: |
+          dotnet restore Arknights.Merch.Native.sln -p:MerchEdition=Lite
+          dotnet test Arknights.Merch.Native.sln -c Release --no-restore -p:MerchEdition=Lite
+      - name: Package macOS Lite DMG (ad-hoc signed)
+        run: |
+          chmod +x scripts/build-macos.sh
+          ./scripts/build-macos.sh lite osx-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-arm64-lite
+          path: native/release_package/TerraForge-Lite-*.dmg
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release (Lite)
+    needs: [windows, linux, macos]
+    if: always() && startsWith(github.ref, 'refs/tags/v2.') && (needs.windows.result == 'success' || needs.linux.result == 'success' || needs.macos.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
