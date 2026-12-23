@@ -13,7 +13,7 @@
       "displayNameZh": "泰拉造物工坊 精简版",
       "bundleId": "io.github.cuilbnacl.terraforge.lite",
       "appId": "{9C5D7E2A-4B18-4F91-B320-6D8F41C3E202}",
-      "expectedFonts": 6,
+      "expectedFonts": 2,
       "expectsSourceHanSerif": false,
       "expectedTemplates": 4
     }

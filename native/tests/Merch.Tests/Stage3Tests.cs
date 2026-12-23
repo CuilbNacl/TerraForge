@@ -231,7 +231,7 @@ public sealed class Stage3Tests
                 Layers =
                 [
                     new AkmtLayerSpec { Type = "rect", Side = "front", Color = "#123456", X = 0, Y = 0, W = 400, H = 200 },
-                    new AkmtLayerSpec { Type = "text", Side = "front", Bind = "englishName", Font = "AcuminVariableConcept.otf", Color = "#FFFFFF", X = 20, Y = 120, FontSize = 64, Weight = 800, WidthAxis = 50, TrackingEm = -0.02f },
+                    new AkmtLayerSpec { Type = "text", Side = "front", Bind = "englishName", Font = "BebasNeue-Bold.otf", Color = "#FFFFFF", X = 20, Y = 120, FontSize = 64, TrackingEm = -0.02f },
                     new AkmtLayerSpec { Type = "barcode", Side = "front", Color = "#FFFFFF", X = 20, Y = 150, W = 200, H = 24 }
                 ]
             };

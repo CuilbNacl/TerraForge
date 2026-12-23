@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [ValidateSet("full", "lite", "all")]
     [string]$Edition = "lite",
@@ -104,8 +104,8 @@ function Publish-Edition([string]$Ed) {
         if (-not (Test-Path -LiteralPath $MiSansPath)) {
             throw "Package is missing shared font MiSansVF.ttf!"
         }
-        if ($IsLite -and ($FontCount -ne 6 -or (Test-Path -LiteralPath $SerifPath))) {
-            throw "Lite package must contain exactly 6 fonts without SourceHanSerifSC-Bold.otf (found $FontCount)!"
+        if ($IsLite -and ($FontCount -ne 2 -or (Test-Path -LiteralPath $SerifPath))) {
+            throw "Lite package must contain exactly 2 fonts (BebasNeue-Bold.otf + MiSansVF.ttf) without SourceHanSerifSC-Bold.otf (found $FontCount)!"
         }
         if (-not $IsLite -and ($FontCount -ne 7 -or -not (Test-Path -LiteralPath $SerifPath))) {
             throw "Full package must contain exactly 7 fonts including SourceHanSerifSC-Bold.otf (found $FontCount)!"

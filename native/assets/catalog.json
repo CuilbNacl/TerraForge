@@ -1,11 +1,7 @@
 {
   "sharedFonts": [
-    "AcuminVariableConcept.otf",
     "BebasNeue-Bold.otf",
-    "Gilroy-ExtraBold.otf",
-    "MiSansVF.ttf",
-    "Northwell.ttf",
-    "Novecentowide-Bold.otf"
+    "MiSansVF.ttf"
   ],
   "templates": [
     {

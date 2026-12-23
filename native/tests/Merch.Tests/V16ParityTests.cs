@@ -23,7 +23,7 @@ public sealed class V16ParityTests
             [
                 new AkmtLayerSpec
                 {
-                    Type = "text", Side = "front", Bind = "englishName", Font = "Gilroy-ExtraBold.otf",
+                    Type = "text", Side = "front", Bind = "englishName", Font = "BebasNeue-Bold.otf",
                     Color = "#FFFFFF", X = 40, Y = 100, FontSize = 90, MaxWidthPx = 220, Uppercase = true,
                     AutoRule = new AkmtAutoRuleSpec { Enabled = true, Position = "bottom", GapPx = 10, ThicknessPx = 6, Color = "#FF0000" }
                 }

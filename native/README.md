@@ -26,8 +26,8 @@ Full 是默认版，列出 12 套模板。Lite 列出 `ram`、`pass1`、`pass2`�
 
 ```powershell
 dotnet run --project src/Merch.Cli --no-build -- catalog
-dotnet run --project src/Merch.Cli --no-build -- font inspect assets/fonts/AcuminVariableConcept.otf
-dotnet run --project src/Merch.Cli --no-build -- font compare assets/fonts/AcuminVariableConcept.otf AMIYA 100
+dotnet run --project src/Merch.Cli --no-build -- font inspect assets/fonts/BebasNeue-Bold.otf
+dotnet run --project src/Merch.Cli --no-build -- font compare assets/fonts/BebasNeue-Bold.otf AMIYA 100
 dotnet run --project src/Merch.Cli --no-build -- render --template as25 --name AMIYA --out-png ami.png --out-psd ami.psd
 dotnet run --project src/Merch.Cli --no-build -- psd inspect ami.psd
 ```

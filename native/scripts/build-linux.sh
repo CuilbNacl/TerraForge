@@ -37,7 +37,7 @@ build_edition() {
     asm_name="TerraForgeLite"
     display_name="TerraForge Lite"
     display_zh="泰拉造物工坊 精简版"
-    expected_fonts=6
+    expected_fonts=2
     expect_serif=0
     label="Lite"
   fi

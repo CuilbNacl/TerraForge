@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [ValidateSet("full", "lite", "all")]
     [string]$Edition = "lite",
@@ -82,8 +82,8 @@ function Build-EditionInstaller([string]$Ed) {
         $FontsDir = Join-Path $PayloadDir "assets\fonts"
         $SerifPath = Join-Path $FontsDir "SourceHanSerifSC-Bold.otf"
         $FontCount = (Get-ChildItem -LiteralPath $FontsDir -File).Count
-        if ($IsLite -and ($FontCount -ne 6 -or (Test-Path -LiteralPath $SerifPath))) {
-            throw "Lite payload must contain exactly 6 fonts without SourceHanSerifSC-Bold.otf (found $FontCount)"
+        if ($IsLite -and ($FontCount -ne 2 -or (Test-Path -LiteralPath $SerifPath))) {
+            throw "Lite payload must contain exactly 2 fonts (BebasNeue-Bold.otf + MiSansVF.ttf) without SourceHanSerifSC-Bold.otf (found $FontCount)"
         }
         if (-not $IsLite -and ($FontCount -ne 7 -or -not (Test-Path -LiteralPath $SerifPath))) {
             throw "Full payload must contain exactly 7 fonts including SourceHanSerifSC-Bold.otf (found $FontCount)"

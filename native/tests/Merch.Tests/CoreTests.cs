@@ -38,8 +38,8 @@ public sealed class CoreTests
         Assert.Equal(12, full.Templates.Select(t => t.Id).Distinct().Count());
         Assert.Equal(new[] { "ram", "pass1", "pass2", "elite" }, lite.Templates.Select(t => t.Id));
         const string serif = "SourceHanSerifSC-Bold.otf";
-        Assert.Equal(7, full.RequiredFonts.Count);
-        Assert.Equal(6, lite.RequiredFonts.Count);
+        Assert.Equal(3, full.RequiredFonts.Count);
+        Assert.Equal(2, lite.RequiredFonts.Count);
         Assert.Contains(serif, full.RequiredFonts);
         Assert.DoesNotContain(serif, lite.RequiredFonts);
         Assert.Equal("skinpass", Assert.Single(full.Templates, t => t.PrivateFonts.Contains(serif)).Id);

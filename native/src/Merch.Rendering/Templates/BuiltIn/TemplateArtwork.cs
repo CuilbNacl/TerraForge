@@ -8,8 +8,8 @@ namespace Merch.Rendering.Templates.BuiltIn;
 internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinition template, string assetsRoot, FontEngine fonts, CustomLibraryStore? library = null, BitmapDecodeCache? images = null)
 {
     internal const string MiSans = "MiSansVF.ttf";
-    internal const string Acumin = "AcuminVariableConcept.otf";
-    internal static readonly FontAxisValue[] NameAxes = [new("wght", 800), new("wdth", 50), new("slnt", 0)];
+    internal const string Bebas = "BebasNeue-Bold.otf";
+    internal static readonly FontAxisValue[] NameAxes = [];
     internal DocumentSnapshot Document { get; } = document;
     internal BitmapDecodeCache? Images => images;
     internal CustomLibraryStore? Library => library;
@@ -427,8 +427,8 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
     internal void InlineName(SKCanvas canvas, string main, string sub, float mainSize, float subSize,
         float tracking, float width, float x, float y)
     {
-        ShapedRun ShapeName(string text, float size) => fonts.ShapeAndMeasure(text, FontPath(Acumin), size,
-            NameAxes, MathF.Round(tracking * size * 100) / 100 / size);
+        ShapedRun ShapeName(string text, float size) => fonts.ShapeAndMeasure(text, FontPath(Bebas), size,
+            null, MathF.Round(tracking * size * 100) / 100 / size);
         var mainRun = ShapeName(main, mainSize);
         var subRun = ShapeName(sub, subSize);
         float space = sub.Length > 0 ? ShapeName(" ", mainSize).Width : 0;

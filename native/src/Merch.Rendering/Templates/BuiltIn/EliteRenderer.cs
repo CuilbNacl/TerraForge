@@ -34,9 +34,9 @@ internal static class EliteRenderer
             float y = (294.803f - 184.9438f) * sy;
             float right = (137.48f - 3.4016f) * sx;
             float max = right - x;
-            var main = art.Fonts.ShapeAndMeasure(english, art.FontPath(Acumin), 21.3941f * sy * doc.TextScale, NameAxes);
+            var main = art.Fonts.ShapeAndMeasure(english, art.FontPath(Bebas), 21.3941f * sy * doc.TextScale);
             if (main.Width > max)
-                main = art.Fonts.ShapeAndMeasure(english, main.FontPath, main.SizePx * max / main.Width, NameAxes);
+                main = art.Fonts.ShapeAndMeasure(english, main.FontPath, main.SizePx * max / main.Width);
 
             if (sub.Length == 0)
                 art.Fonts.DrawShapedText(canvas, main, x, y, SKColors.White);

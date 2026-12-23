@@ -10,26 +10,24 @@ namespace Merch.Tests;
 public sealed class RenderingTests
 {
     [Fact]
-    public void AcuminWidthAxisAndClusterTrackingAffectMeasurement()
+    public void BebasNeueSupportsCyrillicAndClusterTrackingAffectMeasurement()
     {
         using var fonts = new FontEngine();
-        var path = Path.Combine(CoreTests.Assets, "fonts", "AcuminVariableConcept.otf");
-        Assert.Contains(fonts.InspectFont(path).Axes, a => a.Tag == "wdth");
-        FontAxisValue[] narrowAxes = [new("wdth", 50), new("wght", 800), new("slnt", 0)];
+        var path = Path.Combine(CoreTests.Assets, "fonts", "BebasNeue-Bold.otf");
         const float size = 100;
-        var narrow = fonts.ShapeAndMeasure("AMIYA", path, size, narrowAxes);
-        var wide = fonts.ShapeAndMeasure("AMIYA", path, size, [new("wdth", 100), new("wght", 800), new("slnt", 0)]);
-        Assert.True(narrow.Width < wide.Width * 0.9f, $"Narrow {narrow.Width:F4}, wide {wide.Width:F4}");
-
-        var calibrated = fonts.ShapeAndMeasure("AMIYA", path, size, narrowAxes, -0.020f);
-        var old = fonts.ShapeAndMeasure("AMIYA", path, size, narrowAxes, -0.059f);
-        int gaps = narrow.Glyphs.Zip(narrow.Glyphs.Skip(1)).Count(p => p.First.Cluster != p.Second.Cluster);
+        var baseRun = fonts.ShapeAndMeasure("AMIYA", path, size);
+        var calibrated = fonts.ShapeAndMeasure("AMIYA", path, size, null, -0.020f);
+        var old = fonts.ShapeAndMeasure("AMIYA", path, size, null, -0.059f);
+        int gaps = baseRun.Glyphs.Zip(baseRun.Glyphs.Skip(1)).Count(p => p.First.Cluster != p.Second.Cluster);
         Assert.Equal(4, gaps);
         Assert.InRange(Math.Abs(calibrated.Width - old.Width - gaps * size * 0.039f), 0f, 0.001f);
         Assert.Equal(calibrated.Glyphs.Select(g => g.XAdvance), old.Glyphs.Select(g => g.XAdvance));
-        int narrowInk = InkWidth(fonts, narrow);
-        int wideInk = InkWidth(fonts, wide);
-        Assert.True(narrowInk > 0 && narrowInk < wideInk, $"Narrow ink {narrowInk}px, wide ink {wideInk}px");
+
+        // Verify Russian Cyrillic operator name shapes cleanly without .notdef glyphs.
+        var ru = fonts.ShapeAndMeasure("ИСТИНАЁ", path, size);
+        Assert.Equal(7, ru.Glyphs.Count);
+        Assert.All(ru.Glyphs, g => Assert.True(g.GlyphId > 0, $"Missing glyph for cluster {g.Cluster}"));
+        Assert.True(InkWidth(fonts, ru) > 0);
     }
 
     [Theory]

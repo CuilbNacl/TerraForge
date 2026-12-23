@@ -31,7 +31,7 @@ Grab packages from the **[Releases page](https://github.com/CuilbNacl/arknights-
 ## Key Features in v2.0 (Lite)
 
 - **True Native Architecture**: `.NET 10` + `Avalonia` + `SkiaSharp` + `HarfBuzzSharp` with shared rendering/export engine across Windows, Linux, and macOS.
-- **4 Core Templates + External `.akmt` Import**: Includes **RAM Stick**, **Pass · E1**, **Pass · E2**, and **Pass · Elite** (6 bundled fonts), plus `.akmt` external template package import.
+- **4 Core Templates + External `.akmt` Import**: Includes **RAM Stick**, **Pass · E1**, **Pass · E2**, and **Pass · Elite** (only 2 bundled fonts: `BebasNeue-Bold` under SIL OFL 1.1 with English + standard Russian Cyrillic support, and Xiaomi's free-for-commercial-use `MiSansVF` — all commercial fonts removed), plus `.akmt` external template package import.
 - **Photoshop-Grade Canvas & 20K Portraits**: Spacebar/middle-mouse pan, Alt+wheel zoom, rulers/guides/snapping, 8-handle free transform (rotate, H/V flip, Shift unlock aspect), backed by streaming PNG downsampling for smooth 20000×20000 images.
 - **GPU-Accelerated 3D Acrylic Preview**: Dual independent/synced rotation, soft studio shadows (13-tap Gaussian backdrop + floating text/line ghosts), exact `.ai` Bezier die-lines (rounded corners + PASS 45° chamfer), **front-only micro-bevel + side-wall TIR refraction**, adaptive/fixed contour backgrounds, and transparent 3D PNG export.
 - **PS-Style Color Picker & Dynamic Gradient Swatches**: SB square + Hue strip + HEX + Windows global eyedropper (default ON), plus persistent diagonal gradient swatches.
@@ -41,7 +41,7 @@ Grab packages from the **[Releases page](https://github.com/CuilbNacl/arknights-
 
 ## Repository Layout & Local Build (Lite)
 
-- `native/`: **TerraForge Lite v2.0** native source, scripts, `assets/` (4 Lite templates / 6 fonts), and unit tests.
+- `native/`: **TerraForge Lite v2.0** native source, scripts, `assets/` (4 Lite templates / 2 fonts), and unit tests.
 - `docs/`: Legacy v1.x static web app (GitHub Pages).
 - `native/ci/release-v2.yml`: Three-platform Lite build, test, and Release workflow template (move to `.github/workflows/release-v2.yml` to enable).
 
