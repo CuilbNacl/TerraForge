@@ -213,8 +213,11 @@ internal sealed class Acrylic3DView : UserControl
             _cpuBitmap?.Dispose(); _cpuBitmap = null;
         };
 
+        _viewport.Focusable = true;
+        _viewport.FocusAdorner = null;
         _viewport.PointerPressed += (_, e) =>
         {
+            _viewport.Focus();
             var props = e.GetCurrentPoint(_viewport).Properties;
             if (props.IsMiddleButtonPressed || (_spacePressed && props.IsLeftButtonPressed))
             {

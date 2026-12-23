@@ -6,7 +6,7 @@
   <img src="native/assets/shared/app-icon.png" alt="TerraForge Lite Icon" width="96" />
 </p>
 
-# TerraForge Lite · 泰拉造物工坊 精简版 v2.0（原 明日方舟周边生成器）
+# TerraForge Lite · 泰拉造物工坊 精简版 v2.0.1（原 明日方舟周边生成器）
 
 一款面向《明日方舟》同人 / 自印玩家的 **600 DPI 印刷级原生桌面周边生成工具（精简版）**。v2.0 使用 **C# / .NET 10 + Avalonia + SkiaSharp + HarfBuzzSharp + OpenGL / Direct3D 11** 完全原生重写，**零浏览器、零 WebView2、零 Electron**，支持真 GPU 加速 3D 亚克力倒角与折射预览、20000×20000 超高清立绘流畅拖拽、工厂级 `.ai` 贝塞尔刀线与 600 DPI 分层印刷 PSD 导出。
 
@@ -20,8 +20,8 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| **Windows x64（安装版）** | `TerraForge-Lite-v2.0-Setup-win-x64.exe` | **推荐**。自定义安装路径（默认非系统盘）、所有依赖与用户数据均在安装目录内、零 C 盘残留，卸载支持保留数据或彻底清理 |
-| **Windows x64（便携版）** | `TerraForge-Lite-v2.0-Portable-win-x64.zip` | 解压即用，免安装 |
+| **Windows x64（安装版）** | `TerraForge-Lite-v2.0.1-Setup-win-x64.exe` | **推荐**。自定义安装路径（默认非系统盘）、所有依赖与用户数据均在安装目录内、零 C 盘残留，卸载支持保留数据或彻底清理 |
+| **Windows x64（便携版）** | `TerraForge-Lite-v2.0.1-Portable-win-x64.zip` | 解压即用，免安装 |
 | **Linux / macOS（筹备中）** | `AppImage` / `tar.gz` / `DMG` | 仓库已内置跨平台脚本与 GitHub Actions 工作流，后续按需发布（macOS 将为未公证实验版） |
 
 - **旧版在线网页版（v1.x）**：👉 **[点击在线体验（浏览器本地运算）](https://cuilbnacl.github.io/TerraForge/)**（保留 `docs/` 供免下载快速试用，新功能仅在 v2.0 原生版维护）。

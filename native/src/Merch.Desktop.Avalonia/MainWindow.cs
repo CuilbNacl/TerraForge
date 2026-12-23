@@ -124,17 +124,17 @@ internal sealed class MainWindow : Window
     private readonly Button _png = new() { IsEnabled = false };
     private readonly Button _psd = new() { IsEnabled = false };
     private readonly Button _exportBoth = new() { IsEnabled = false };
-    private readonly Button _importAkmtPillBtn = new();
+    private readonly Button _importAkmtPillBtn = new() { Focusable = false };
 
-    // Preview Tabs Bar
-    private readonly Button _tabCardsBtn = new();
-    private readonly Button _tabPromoBtn = new();
-    private readonly Button _tab3dBtn = new();
-    private readonly Button _tabLayersBtn = new();
-    private readonly Button _tabCutoutBtn = new();
+    // Preview Tabs Bar (non-focusable so Spacebar always pans the canvas like PS!)
+    private readonly Button _tabCardsBtn = new() { Focusable = false };
+    private readonly Button _tabPromoBtn = new() { Focusable = false };
+    private readonly Button _tab3dBtn = new() { Focusable = false };
+    private readonly Button _tabLayersBtn = new() { Focusable = false };
+    private readonly Button _tabCutoutBtn = new() { Focusable = false };
     private readonly TextBlock _stageHint = new() { FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _zoomReadout = new() { FontSize = 11, FontWeight = FontWeight.SemiBold, Text = "100%" };
-    private readonly Button _resetViewBtn = new();
+    private readonly Button _resetViewBtn = new() { Focusable = false };
     private readonly TextBlock _frontCardLabel = new() { FontSize = 12 };
     private readonly TextBlock _frontCardTag = new() { FontSize = 11, FontWeight = FontWeight.SemiBold };
     private readonly TextBlock _backCardLabel = new() { FontSize = 12 };
@@ -318,13 +318,13 @@ internal sealed class MainWindow : Window
     private readonly Grid _frontFrame = new() { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 8, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     private readonly Grid _backFrame = new() { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 8, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
 
-    // Mode pill bar & zoom stepper (v1.6 parity!)
-    private readonly Button _modeCanvasBtn = new();
-    private readonly Button _modeFrontBtn = new();
-    private readonly Button _modeRulerBtn = new();
-    private readonly Button _modeClearGuidesBtn = new() { IsVisible = false };
-    private readonly Button _zoomOutBtn = new() { Content = "−" };
-    private readonly Button _zoomInBtn = new() { Content = "+" };
+    // Mode pill bar & zoom stepper (v1.6 parity; non-focusable so Spacebar always pans the canvas!)
+    private readonly Button _modeCanvasBtn = new() { Focusable = false };
+    private readonly Button _modeFrontBtn = new() { Focusable = false };
+    private readonly Button _modeRulerBtn = new() { Focusable = false };
+    private readonly Button _modeClearGuidesBtn = new() { IsVisible = false, Focusable = false };
+    private readonly Button _zoomOutBtn = new() { Content = "−", Focusable = false };
+    private readonly Button _zoomInBtn = new() { Content = "+", Focusable = false };
     private readonly Border _modePillsBox = new() { CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Padding = new Thickness(2) };
     private bool _portraitSelected;
 
@@ -682,6 +682,8 @@ internal sealed class MainWindow : Window
         }
 
         UpdateTabButtonsStyle();
+        if (tab == PreviewTab.Cards) _stageOuter.Focus();
+        else if (tab == PreviewTab.Acrylic3D) _acrylic3DView.Focus();
     }
 
     private void UpdateTabButtonsStyle()
@@ -862,7 +864,7 @@ internal sealed class MainWindow : Window
         _faces.Children.Add(_frontFrame);
         _faces.Children.Add(_backFrame);
 
-        _stageOuter = new Border { Padding = new Thickness(32), Background = Brushes.Transparent, ClipToBounds = true, Child = _faces };
+        _stageOuter = new Border { Padding = new Thickness(32), Background = Brushes.Transparent, ClipToBounds = true, Focusable = true, FocusAdorner = null, Child = _faces };
         _cardsHost.Children.Add(_stageOuter);
         _cardsHost.Children.Add(_overlay); // Unclipped overlay for rulers, guide lines & 8-handle transform box!
 
@@ -1032,6 +1034,8 @@ internal sealed class MainWindow : Window
         // Unified PS-grade pointer & wheel handler in FIXED _stageOuter space (ZERO self-feedback jitter!)
         _stageOuter.PointerPressed += (_, e) =>
         {
+            // Always pull keyboard focus off toolbar/sidebar buttons/inputs onto the canvas so Space pans immediately!
+            _stageOuter.Focus();
             var props = e.GetCurrentPoint(_stageOuter).Properties;
             var vp = e.GetPosition(_stageOuter);
 
@@ -1522,7 +1526,7 @@ internal sealed class MainWindow : Window
         {
             var captured = tpl;
             string prefix = tpl.Id.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) ? "✦ " : "";
-            var btn = new Button { Content = prefix + (_english ? tpl.EnglishName : tpl.ChineseName), Margin = new Thickness(1.5) };
+            var btn = new Button { Content = prefix + (_english ? tpl.EnglishName : tpl.ChineseName), Margin = new Thickness(1.5), Focusable = false };
             btn.Click += (_, _) =>
             {
                 if (_selectedTemplate?.Id == captured.Id) return;

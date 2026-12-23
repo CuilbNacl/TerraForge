@@ -6,7 +6,7 @@
   <img src="native/assets/shared/app-icon.png" alt="TerraForge Lite Icon" width="96" />
 </p>
 
-# TerraForge Lite v2.0 (formerly Arknights Merch Generator Lite)
+# TerraForge Lite v2.0.1 (formerly Arknights Merch Generator Lite)
 
 A **600 DPI print-grade native desktop custom merch generator (Lite Edition)** for *Arknights* fans and personal self-printing. Rebuilt from scratch in **C# / .NET 10 + Avalonia + SkiaSharp + HarfBuzzSharp + OpenGL / Direct3D 11** — **zero browser, zero WebView2, zero Electron** — featuring real GPU 3D acrylic bevel & refraction preview, smooth 20000×20000 portrait editing, exact factory `.ai` Bezier die-lines, and 600 DPI layered PSD export.
 
@@ -20,8 +20,8 @@ Grab packages from the **[Releases page](https://github.com/CuilbNacl/TerraForge
 
 | Platform | Package | Notes |
 | --- | --- | --- |
-| **Windows x64 (Installer)** | `TerraForge-Lite-v2.0-Setup-win-x64.exe` | **Recommended**. Custom install path (non-system drive default), zero C: drive leftovers, clean uninstall (keep or wipe user data) |
-| **Windows x64 (Portable)** | `TerraForge-Lite-v2.0-Portable-win-x64.zip` | Extract and run, no installation required |
+| **Windows x64 (Installer)** | `TerraForge-Lite-v2.0.1-Setup-win-x64.exe` | **Recommended**. Custom install path (non-system drive default), zero C: drive leftovers, clean uninstall (keep or wipe user data) |
+| **Windows x64 (Portable)** | `TerraForge-Lite-v2.0.1-Portable-win-x64.zip` | Extract and run, no installation required |
 | **Linux / macOS (Planned)** | `AppImage` / `tar.gz` / `DMG` | Cross-platform scripts & GitHub Actions workflow included; macOS packages will be unsigned/ad-hoc initially |
 
 - **Legacy Online Web Edition (v1.x)**: 👉 **[Launch in Browser](https://cuilbnacl.github.io/TerraForge/)** (`docs/` remains online for quick browser use; new development happens on v2.0 native).
