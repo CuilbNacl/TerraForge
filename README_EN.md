@@ -21,7 +21,7 @@ Grab packages from the **[Releases page](https://github.com/CuilbNacl/arknights-
 | Platform | Package | Notes |
 | --- | --- | --- |
 | **Windows x64 (Installer)** | `TerraForge-Lite-v2.0-Setup-win-x64.exe` | **Recommended**. Custom install path (non-system drive default), zero C: drive leftovers, clean uninstall (keep or wipe user data) |
-| **Windows x64 (Portable)** | `明日方舟周边生成器-v2.0-精简版-win-x64.zip` | Extract and run, no installation required |
+| **Windows x64 (Portable)** | `TerraForge-Lite-v2.0-Portable-win-x64.zip` | Extract and run, no installation required |
 | **Linux / macOS (Planned)** | `AppImage` / `tar.gz` / `DMG` | Cross-platform scripts & GitHub Actions workflow included; macOS packages will be unsigned/ad-hoc initially |
 
 - **Legacy Online Web Edition (v1.x)**: 👉 **[Launch in Browser](https://cuilbnacl.github.io/arknights-merch-generator/)** (`docs/` remains online for quick browser use; new development happens on v2.0 native).
