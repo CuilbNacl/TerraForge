@@ -16,7 +16,7 @@ A **600 DPI print-grade native desktop custom merch generator (Lite Edition)** f
 
 ## Downloads (Lite Edition)
 
-Grab packages from the **[Releases page](https://github.com/CuilbNacl/arknights-merch-generator/releases)**:
+Grab packages from the **[Releases page](https://github.com/CuilbNacl/TerraForge/releases)**:
 
 | Platform | Package | Notes |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ Grab packages from the **[Releases page](https://github.com/CuilbNacl/arknights-
 | **Windows x64 (Portable)** | `TerraForge-Lite-v2.0-Portable-win-x64.zip` | Extract and run, no installation required |
 | **Linux / macOS (Planned)** | `AppImage` / `tar.gz` / `DMG` | Cross-platform scripts & GitHub Actions workflow included; macOS packages will be unsigned/ad-hoc initially |
 
-- **Legacy Online Web Edition (v1.x)**: 👉 **[Launch in Browser](https://cuilbnacl.github.io/arknights-merch-generator/)** (`docs/` remains online for quick browser use; new development happens on v2.0 native).
+- **Legacy Online Web Edition (v1.x)**: 👉 **[Launch in Browser](https://cuilbnacl.github.io/TerraForge/)** (`docs/` remains online for quick browser use; new development happens on v2.0 native).
 
 ---
 

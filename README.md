@@ -16,7 +16,7 @@
 
 ## 下载与版本说明
 
-前往 **[Releases 页面](https://github.com/CuilbNacl/arknights-merch-generator/releases)** 下载 **TerraForge Lite（精简版）**：
+前往 **[Releases 页面](https://github.com/CuilbNacl/TerraForge/releases)** 下载 **TerraForge Lite（精简版）**：
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
@@ -24,7 +24,7 @@
 | **Windows x64（便携版）** | `TerraForge-Lite-v2.0-Portable-win-x64.zip` | 解压即用，免安装 |
 | **Linux / macOS（筹备中）** | `AppImage` / `tar.gz` / `DMG` | 仓库已内置跨平台脚本与 GitHub Actions 工作流，后续按需发布（macOS 将为未公证实验版） |
 
-- **旧版在线网页版（v1.x）**：👉 **[点击在线体验（浏览器本地运算）](https://cuilbnacl.github.io/arknights-merch-generator/)**（保留 `docs/` 供免下载快速试用，新功能仅在 v2.0 原生版维护）。
+- **旧版在线网页版（v1.x）**：👉 **[点击在线体验（浏览器本地运算）](https://cuilbnacl.github.io/TerraForge/)**（保留 `docs/` 供免下载快速试用，新功能仅在 v2.0 原生版维护）。
 
 ---
 
