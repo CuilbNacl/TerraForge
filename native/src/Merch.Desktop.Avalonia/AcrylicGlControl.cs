@@ -83,13 +83,19 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
 
     private int _program;
     private int _shadowProg;
+    private int _shadowBlurProg;
     private int _vaoFront, _vboFront;
     private int _vaoBack, _vboBack;
     private int _vaoFrontBev, _vboFrontBev;
     private int _vaoEdges, _vboEdges;
+    private int _vaoQuad, _vboQuad;
     private int _capVertCount, _capBevVertCount, _edgeVertCount;
 
     private int _texTop, _texMid, _texWhiteInk, _texBack, _texGhost, _texShadow;
+    private int _fboShadowA, _texShadowA, _fboShadowB, _texShadowB;
+    private int _shadowBufW, _shadowBufH;
+    private float _lastShadowSigmaMm = -1f;
+    private bool _shadowDirty = true;
     private bool _glReady, _glFailed;
     private bool _meshDirty = true, _texDirty = true;
 
@@ -116,7 +122,10 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
     private int _uTex = -1, _uTexBack = -1, _uPassMode = -1, _uZOffset = -1, _uUvOffset = -1, _uFlipBackU = -1;
     private int _uExposure = -1, _uThickness = -1, _uCardSize = -1, _uGhostAlpha = -1;
     // Shadow shader uniforms
-    private int _sMvp = -1, _sTex = -1, _sAlpha = -1, _sBlurX = -1, _sBlurY = -1;
+    private int _sMvp = -1, _sTex = -1, _sAlpha = -1;
+    // Separable Gaussian shadow blur shader uniforms
+    private int _bTex = -1, _bMode = -1, _bPad = -1, _bDir = -1;
+    private const float ShadowPad = 0.22f;
 
     private string _templateId = "ram";
     private ContourMeshBuilder.AcrylicSlabMesh? _mesh;
@@ -332,10 +341,10 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
                             vec4 midCol = texture(uTex, sampleUv);
                             vec4 backCol = texture(uTexBack, alignedBackUv);
 
-                            float midW = smoothstep(0.15, 0.95, zNorm) * midCol.a;
-                            float backW = (1.0 - smoothstep(0.05, 0.85, zNorm)) * backCol.a;
-                            float totalW = midW + backW;
-                            vec3 artRgb = totalW > 0.01 ? (midCol.rgb * midW + backCol.rgb * backW) / totalW : vec3(0.86, 0.93, 0.99);
+                            float midF = smoothstep(0.15, 0.95, zNorm);
+                            float backF = 1.0 - smoothstep(0.05, 0.85, zNorm);
+                            float totalW = midF * midCol.a + backF * backCol.a;
+                            vec3 artRgb = totalW > 0.01 ? (midCol.rgb * midF + backCol.rgb * backF) / totalW : vec3(0.86, 0.93, 0.99);
                             // Attenuate slightly inside acrylic slab (0.85x) & fade softly when grazing perpendicular
                             float artPresence = clamp(totalW * 0.78 * (0.35 + 0.65 * (1.0 - ndv * 0.35)), 0.0, 0.78);
 
@@ -368,7 +377,8 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
                         vec4 t = texture(uTex, vUv);
                         if (t.a < 0.015) discard;
                         float shade = (0.86 + 0.18 * ndl + 0.08 * ndl2) * expGain;
-                        vec3 rgb = clamp(t.rgb * shade, 0.0, 1.0) * t.a;
+                        // Textures are uploaded premultiplied so mipmaps/linear filtering never bleed black/green fringes into thin white lines.
+                        vec3 rgb = clamp(t.rgb * shade, 0.0, t.a);
                         fragColor = vec4(rgb, t.a);
                     }
                 }
@@ -392,31 +402,51 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
                 in vec2 vUv;
                 uniform sampler2D uTex;
                 uniform float uAlpha;
-                uniform float uBlurX;
-                uniform float uBlurY;
                 out vec4 fragColor;
                 void main() {
-                    // Smooth 13-tap dual-ring isotropic Gaussian kernel (zero ringing even at Tier B soft radii!)
-                    vec2 b = vec2(uBlurX, uBlurY);
-                    float s = 0.0;
-                    s += texture(uTex, vUv).a * 0.16;
-                    // Inner ring (0.55 sigma)
-                    s += texture(uTex, vUv + vec2( b.x * 0.55, 0.0)).a * 0.095;
-                    s += texture(uTex, vUv + vec2(-b.x * 0.55, 0.0)).a * 0.095;
-                    s += texture(uTex, vUv + vec2(0.0,  b.y * 0.55)).a * 0.095;
-                    s += texture(uTex, vUv + vec2(0.0, -b.y * 0.55)).a * 0.095;
-                    // Diagonal ring (0.85 sigma)
-                    s += texture(uTex, vUv + vec2( b.x * 0.60,  b.y * 0.60)).a * 0.070;
-                    s += texture(uTex, vUv + vec2(-b.x * 0.60,  b.y * 0.60)).a * 0.070;
-                    s += texture(uTex, vUv + vec2( b.x * 0.60, -b.y * 0.60)).a * 0.070;
-                    s += texture(uTex, vUv + vec2(-b.x * 0.60, -b.y * 0.60)).a * 0.070;
-                    // Outer ring (1.25 sigma)
-                    s += texture(uTex, vUv + vec2( b.x * 1.25, 0.0)).a * 0.045;
-                    s += texture(uTex, vUv + vec2(-b.x * 1.25, 0.0)).a * 0.045;
-                    s += texture(uTex, vUv + vec2(0.0,  b.y * 1.25)).a * 0.045;
-                    s += texture(uTex, vUv + vec2(0.0, -b.y * 1.25)).a * 0.045;
-                    float a = clamp(s * uAlpha, 0.0, 0.55);
+                    float a = clamp(texture(uTex, vUv).a * uAlpha, 0.0, 0.55);
                     fragColor = vec4(vec3(0.03, 0.05, 0.09) * a, a);
+                }
+                """;
+
+            string bVert = hdr + """
+                layout(location = 0) in vec2 aPos;
+                out vec2 vUv;
+                void main() {
+                    vUv = aPos * 0.5 + 0.5;
+                    gl_Position = vec4(aPos, 0.0, 1.0);
+                }
+                """;
+
+            string bFrag = hdr + """
+                in vec2 vUv;
+                uniform sampler2D uTex;
+                uniform int uMode;
+                uniform float uPad;
+                uniform vec2 uDir;
+                out vec4 fragColor;
+                void main() {
+                    if (uMode == 0) {
+                        float inner = 1.0 - 2.0 * uPad;
+                        vec2 srcUv = (vUv - vec2(uPad)) / inner;
+                        if (srcUv.x < 0.0 || srcUv.x > 1.0 || srcUv.y < 0.0 || srcUv.y > 1.0) {
+                            fragColor = vec4(0.0);
+                            return;
+                        }
+                        float a = texture(uTex, srcUv).a;
+                        fragColor = vec4(0.0, 0.0, 0.0, a);
+                    } else {
+                        // True 17-tap contiguous separable Gaussian (0.35 sigma spacing -> zero ghosting/grid at any blur radius!)
+                        float sum = 0.0;
+                        float wSum = 0.0;
+                        for (int i = -8; i <= 8; i++) {
+                            float t = float(i) * 0.35;
+                            float w = exp(-0.5 * t * t);
+                            sum += texture(uTex, clamp(vUv + uDir * float(i), vec2(0.0), vec2(1.0))).a * w;
+                            wSum += w;
+                        }
+                        fragColor = vec4(0.0, 0.0, 0.0, sum / wSum);
+                    }
                 }
                 """;
 
@@ -441,13 +471,18 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
             _sMvp = gl.GetUniformLocationString(_shadowProg, "uMvp");
             _sTex = gl.GetUniformLocationString(_shadowProg, "uTex");
             _sAlpha = gl.GetUniformLocationString(_shadowProg, "uAlpha");
-            _sBlurX = gl.GetUniformLocationString(_shadowProg, "uBlurX");
-            _sBlurY = gl.GetUniformLocationString(_shadowProg, "uBlurY");
+
+            _shadowBlurProg = LinkProgram(gl, bVert, bFrag);
+            _bTex = gl.GetUniformLocationString(_shadowBlurProg, "uTex");
+            _bMode = gl.GetUniformLocationString(_shadowBlurProg, "uMode");
+            _bPad = gl.GetUniformLocationString(_shadowBlurProg, "uPad");
+            _bDir = gl.GetUniformLocationString(_shadowBlurProg, "uDir");
 
             CreateVao(gl, out _vaoFront, out _vboFront);
             CreateVao(gl, out _vaoBack, out _vboBack);
             CreateVao(gl, out _vaoFrontBev, out _vboFrontBev);
             CreateVao(gl, out _vaoEdges, out _vboEdges);
+            CreateQuadVao(gl, out _vaoQuad, out _vboQuad);
 
             _glReady = true;
             _meshDirty = true;
@@ -484,6 +519,7 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
             UploadTexture(gl, ref _texGhost, _sandwich.TextGhost, mipmap: true);
             UploadTexture(gl, ref _texShadow, _sandwich.ShadowMask, mipmap: true);
             _texDirty = false;
+            _shadowDirty = true;
         }
 
         if (_pendingExport is { } exp)
@@ -508,12 +544,26 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
 
     private void RenderSceneToTarget(GlInterface gl, int fb, int w, int h, bool showShadow, float? overrideDistance = null)
     {
+        if (_mesh is null || _sandwich is null || _capVertCount == 0)
+        {
+            gl.BindFramebuffer(GL_FRAMEBUFFER, fb);
+            gl.Viewport(0, 0, w, h);
+            gl.ClearColor(0f, 0f, 0f, 0f);
+            gl.Clear(GlColorBufferBit | GlDepthBufferBit);
+            return;
+        }
+
+        // Update true 2-pass separable Gaussian backdrop shadow FBO before binding target framebuffer
+        if (showShadow && _texShadow != 0)
+        {
+            float sigmaMm = 0.70f + 0.28f * _backdropDistanceMm;
+            UpdateBlurredShadow(gl, sigmaMm);
+        }
+
         gl.BindFramebuffer(GL_FRAMEBUFFER, fb);
         gl.Viewport(0, 0, w, h);
         gl.ClearColor(0f, 0f, 0f, 0f);
         gl.Clear(GlColorBufferBit | GlDepthBufferBit);
-
-        if (_mesh is null || _sandwich is null || _capVertCount == 0) return;
 
         float useDist = overrideDistance ?? _camDistance;
         float cosP = MathF.Cos(_camPitch);
@@ -534,8 +584,8 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
         gl.Enable(GlBlend);
         _glBlendFunc?.Invoke(GlOne, GlOneMinusSrcAlpha);
 
-        // 1. Cast shadows onto backdrop plane behind the acrylic cards (dual-axis isotropic mm Gaussian!)
-        if (showShadow && _texShadow != 0)
+        // 1. Cast smooth pre-blurred Gaussian shadow onto backdrop plane behind the acrylic cards
+        if (showShadow && _texShadowA != 0)
         {
             float halfW = _mesh.WidthMm * 0.5f;
             float rotClear = MathF.Max(
@@ -546,27 +596,23 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
             float tDist = Math.Clamp((_backdropDistanceMm - 1f) / 39f, 0f, 1f);
             float shadowAlpha = 0.37f - tDist * 0.19f;
 
-            // Tier B soft studio backdrop shadow: sigma_mm = 0.70 + 0.28 * gap (8mm -> 2.94mm!)
-            float sigmaMm = 0.70f + 0.28f * _backdropDistanceMm;
-            float blurUvX = Math.Clamp(sigmaMm / Math.Max(1f, _mesh.WidthMm), 0.004f, 0.075f);
-            float blurUvY = Math.Clamp(sigmaMm / Math.Max(1f, _mesh.HeightMm), 0.004f, 0.075f);
-
             float sxOff = -keyLight.X / MathF.Max(0.35f, keyLight.Z) * D * 0.40f;
             float syOff = -keyLight.Y / MathF.Max(0.35f, keyLight.Z) * D * 0.40f;
+            float invInner = 1.0f / (1.0f - 2.0f * ShadowPad);
 
             _glDepthMask?.Invoke(0);
             gl.Disable(GlCullFace); // Allow 180°-rotated back card shadow plane to render!
             gl.UseProgram(_shadowProg);
             gl.ActiveTexture(GlTexture0);
-            gl.BindTexture(GlTexture2D, _texShadow);
+            gl.BindTexture(GlTexture2D, _texShadowA);
             _glUniform1i?.Invoke(_sTex, 0);
             _glUniform1f?.Invoke(_sAlpha, shadowAlpha);
-            _glUniform1f?.Invoke(_sBlurX, blurUvX);
-            _glUniform1f?.Invoke(_sBlurY, blurUvY);
             gl.BindVertexArray(_vaoFront);
             foreach (var c in cards)
             {
-                var model = Matrix4x4.CreateRotationY(c.RotRad) * Matrix4x4.CreateTranslation(c.Pos.X + sxOff, c.Pos.Y + syOff, shadowZ - halfZ);
+                var model = Matrix4x4.CreateScale(invInner, invInner, 1f)
+                    * Matrix4x4.CreateRotationY(c.RotRad)
+                    * Matrix4x4.CreateTranslation(c.Pos.X + sxOff, c.Pos.Y + syOff, shadowZ - halfZ);
                 SetMatrix(gl, _sMvp, model * vp);
                 gl.DrawArrays(GlTriangles, 0, _capVertCount);
             }
@@ -803,19 +849,113 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
             _pendingExport = null;
             pending.Tcs.TrySetCanceled();
         }
-        foreach (var tex in new[] { _texTop, _texMid, _texWhiteInk, _texBack, _texGhost, _texShadow })
+        foreach (var tex in new[] { _texTop, _texMid, _texWhiteInk, _texBack, _texGhost, _texShadow, _texShadowA, _texShadowB })
             if (tex != 0) gl.DeleteTexture(tex);
-        _texTop = _texMid = _texWhiteInk = _texBack = _texGhost = _texShadow = 0;
-        foreach (var vbo in new[] { _vboFront, _vboBack, _vboFrontBev, _vboEdges })
+        _texTop = _texMid = _texWhiteInk = _texBack = _texGhost = _texShadow = _texShadowA = _texShadowB = 0;
+        if (_fboShadowA != 0) gl.DeleteFramebuffer(_fboShadowA);
+        if (_fboShadowB != 0) gl.DeleteFramebuffer(_fboShadowB);
+        _fboShadowA = _fboShadowB = 0;
+        _shadowBufW = _shadowBufH = 0;
+        foreach (var vbo in new[] { _vboFront, _vboBack, _vboFrontBev, _vboEdges, _vboQuad })
             if (vbo != 0) gl.DeleteBuffer(vbo);
-        _vboFront = _vboBack = _vboFrontBev = _vboEdges = 0;
-        foreach (var vao in new[] { _vaoFront, _vaoBack, _vaoFrontBev, _vaoEdges })
+        _vboFront = _vboBack = _vboFrontBev = _vboEdges = _vboQuad = 0;
+        foreach (var vao in new[] { _vaoFront, _vaoBack, _vaoFrontBev, _vaoEdges, _vaoQuad })
             if (vao != 0) gl.DeleteVertexArray(vao);
-        _vaoFront = _vaoBack = _vaoFrontBev = _vaoEdges = 0;
+        _vaoFront = _vaoBack = _vaoFrontBev = _vaoEdges = _vaoQuad = 0;
         if (_program != 0) gl.DeleteProgram(_program);
         if (_shadowProg != 0) gl.DeleteProgram(_shadowProg);
-        _program = _shadowProg = 0;
+        if (_shadowBlurProg != 0) gl.DeleteProgram(_shadowBlurProg);
+        _program = _shadowProg = _shadowBlurProg = 0;
         _glReady = false;
+    }
+
+    private void UpdateBlurredShadow(GlInterface gl, float sigmaMm)
+    {
+        if (_mesh is null || _texShadow == 0 || _shadowBlurProg == 0) return;
+        float aspect = Math.Max(0.25f, Math.Min(4.0f, _mesh.WidthMm / Math.Max(1f, _mesh.HeightMm)));
+        int targetW = aspect >= 1f ? 320 : Math.Max(96, (int)MathF.Round(320 * aspect));
+        int targetH = aspect >= 1f ? Math.Max(96, (int)MathF.Round(320 / aspect)) : 320;
+        if (!_shadowDirty && _shadowBufW == targetW && _shadowBufH == targetH && MathF.Abs(sigmaMm - _lastShadowSigmaMm) <= 0.04f)
+            return;
+
+        if (_shadowBufW != targetW || _shadowBufH != targetH || _fboShadowA == 0 || _fboShadowB == 0)
+        {
+            if (_fboShadowA != 0) gl.DeleteFramebuffer(_fboShadowA);
+            if (_fboShadowB != 0) gl.DeleteFramebuffer(_fboShadowB);
+            if (_texShadowA != 0) gl.DeleteTexture(_texShadowA);
+            if (_texShadowB != 0) gl.DeleteTexture(_texShadowB);
+            CreateShadowTarget(gl, targetW, targetH, out _fboShadowA, out _texShadowA);
+            CreateShadowTarget(gl, targetW, targetH, out _fboShadowB, out _texShadowB);
+            _shadowBufW = targetW;
+            _shadowBufH = targetH;
+        }
+
+        float inner = 1.0f - 2.0f * ShadowPad;
+        float stepUvX = sigmaMm * inner / Math.Max(1f, _mesh.WidthMm) * 0.35f;
+        float stepUvY = sigmaMm * inner / Math.Max(1f, _mesh.HeightMm) * 0.35f;
+
+        gl.Disable(GlDepthTest);
+        gl.Disable(GlCullFace);
+        gl.Disable(GlBlend);
+        gl.Viewport(0, 0, targetW, targetH);
+        gl.UseProgram(_shadowBlurProg);
+        gl.BindVertexArray(_vaoQuad);
+        gl.ActiveTexture(GlTexture0);
+        _glUniform1i?.Invoke(_bTex, 0);
+        _glUniform1f?.Invoke(_bPad, ShadowPad);
+
+        // Pass 0: Copy sharp shadow mask into padded canvas A
+        gl.BindFramebuffer(GL_FRAMEBUFFER, _fboShadowA);
+        gl.BindTexture(GlTexture2D, _texShadow);
+        _glUniform1i?.Invoke(_bMode, 0);
+        gl.DrawArrays(GlTriangles, 0, 6);
+
+        // Pass 1: Horizontal 17-tap Gaussian A -> B
+        gl.BindFramebuffer(GL_FRAMEBUFFER, _fboShadowB);
+        gl.BindTexture(GlTexture2D, _texShadowA);
+        _glUniform1i?.Invoke(_bMode, 1);
+        _glUniform2f?.Invoke(_bDir, stepUvX, 0f);
+        gl.DrawArrays(GlTriangles, 0, 6);
+
+        // Pass 2: Vertical 17-tap Gaussian B -> A
+        gl.BindFramebuffer(GL_FRAMEBUFFER, _fboShadowA);
+        gl.BindTexture(GlTexture2D, _texShadowB);
+        _glUniform1i?.Invoke(_bMode, 1);
+        _glUniform2f?.Invoke(_bDir, 0f, stepUvY);
+        gl.DrawArrays(GlTriangles, 0, 6);
+
+        gl.BindVertexArray(0);
+        _lastShadowSigmaMm = sigmaMm;
+        _shadowDirty = false;
+    }
+
+    private static void CreateShadowTarget(GlInterface gl, int w, int h, out int fbo, out int tex)
+    {
+        fbo = gl.GenFramebuffer();
+        tex = gl.GenTexture();
+        gl.BindTexture(GlTexture2D, tex);
+        gl.TexImage2D(GlTexture2D, 0, GlRgba, w, h, 0, GlRgba, GlUnsignedByte, IntPtr.Zero);
+        gl.TexParameteri(GlTexture2D, GlTextureMinFilter, GlLinear);
+        gl.TexParameteri(GlTexture2D, GlTextureMagFilter, GlLinear);
+        gl.TexParameteri(GlTexture2D, GlTextureWrapS, GlClampToEdge);
+        gl.TexParameteri(GlTexture2D, GlTextureWrapT, GlClampToEdge);
+        gl.BindFramebuffer(GL_FRAMEBUFFER, fbo);
+        gl.FramebufferTexture2D(GL_FRAMEBUFFER, GlColorAttachment0, GlTexture2D, tex, 0);
+    }
+
+    private static void CreateQuadVao(GlInterface gl, out int vao, out int vbo)
+    {
+        float[] verts = [-1f, -1f, 1f, -1f, 1f, 1f, -1f, -1f, 1f, 1f, -1f, 1f];
+        vao = gl.GenVertexArray();
+        vbo = gl.GenBuffer();
+        gl.BindVertexArray(vao);
+        gl.BindBuffer(GlArrayBuffer, vbo);
+        var h = GCHandle.Alloc(verts, GCHandleType.Pinned);
+        try { gl.BufferData(GlArrayBuffer, new IntPtr(verts.Length * sizeof(float)), h.AddrOfPinnedObject(), GlStaticDraw); }
+        finally { h.Free(); }
+        gl.VertexAttribPointer(0, 2, GlFloat, 0, 2 * sizeof(float), IntPtr.Zero);
+        gl.EnableVertexAttribArray(0);
+        gl.BindVertexArray(0);
     }
 
     private static void CreateVao(GlInterface gl, out int vao, out int vbo)
@@ -855,7 +995,27 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
         if (tex == 0) tex = gl.GenTexture();
         gl.BindTexture(GlTexture2D, tex);
         _glPixelStorei?.Invoke(GlUnpackAlignment, 1);
-        var h = GCHandle.Alloc(buf.Pixels, GCHandleType.Pinned);
+        // Premultiply RGB by alpha before uploading so OpenGL mipmap/linear filtering never bleeds transparent black or neighbor hues across thin strokes.
+        var src = buf.Pixels;
+        var premul = new byte[src.Length];
+        for (int i = 0; i < src.Length; i += 4)
+        {
+            byte a = src[i + 3];
+            premul[i + 3] = a;
+            if (a == 255)
+            {
+                premul[i] = src[i];
+                premul[i + 1] = src[i + 1];
+                premul[i + 2] = src[i + 2];
+            }
+            else if (a > 0)
+            {
+                premul[i] = (byte)((src[i] * a + 127) / 255);
+                premul[i + 1] = (byte)((src[i + 1] * a + 127) / 255);
+                premul[i + 2] = (byte)((src[i + 2] * a + 127) / 255);
+            }
+        }
+        var h = GCHandle.Alloc(premul, GCHandleType.Pinned);
         try
         {
             gl.TexImage2D(GlTexture2D, 0, GlRgba, buf.Width, buf.Height, 0, GlRgba, GlUnsignedByte, h.AddrOfPinnedObject());

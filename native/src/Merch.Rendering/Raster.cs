@@ -27,14 +27,39 @@ internal static class Raster
 
     internal static RgbaBuffer GetBuffer(SKBitmap bitmap)
     {
-        using var straight = new SKBitmap(bitmap.Width, bitmap.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
-        using var image = SKImage.FromBitmap(bitmap);
-        if (!image.ReadPixels(straight.Info, straight.GetPixels(), straight.RowBytes, 0, 0))
-            throw new InvalidOperationException("Could not read Skia pixels.");
-        var pixels = new byte[checked(bitmap.Width * bitmap.Height * 4)];
-        for (int y = 0; y < bitmap.Height; y++)
-            Marshal.Copy(straight.GetPixels() + y * straight.RowBytes, pixels, y * bitmap.Width * 4, bitmap.Width * 4);
-        return new RgbaBuffer(bitmap.Width, bitmap.Height, pixels);
+        int width = bitmap.Width;
+        int height = bitmap.Height;
+        int stride = checked(width * 4);
+        var pixels = new byte[checked(stride * height)];
+        var handle = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+        try
+        {
+            var info = new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+            using var image = SKImage.FromBitmap(bitmap);
+            if (!image.ReadPixels(info, handle.AddrOfPinnedObject(), stride, 0, 0))
+                throw new InvalidOperationException("Could not read Skia pixels.");
+        }
+        finally
+        {
+            handle.Free();
+        }
+        return new RgbaBuffer(width, height, pixels);
+    }
+
+    internal static RgbaBuffer GetBufferScaled(SKBitmap bitmap, int maxEdge)
+    {
+        int maxDim = Math.Max(bitmap.Width, bitmap.Height);
+        if (maxEdge <= 0 || maxDim <= maxEdge)
+            return GetBuffer(bitmap);
+        float scale = maxEdge / (float)maxDim;
+        int w = Math.Max(1, (int)MathF.Round(bitmap.Width * scale));
+        int h = Math.Max(1, (int)MathF.Round(bitmap.Height * scale));
+        using var scaled = Draw(w, h, canvas =>
+        {
+            using var img = SKImage.FromBitmap(bitmap);
+            canvas.DrawImage(img, SKRect.Create(w, h), new SKSamplingOptions(SKFilterMode.Linear));
+        });
+        return GetBuffer(scaled);
     }
 
     internal static SKBitmap Crop(SKBitmap bitmap, int left, int width) =>

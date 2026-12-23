@@ -41,11 +41,11 @@ public sealed record DocumentSnapshot(TemplateId TemplateId)
     public string ColorBottom { get; init; } = TemplateId.Value switch { "hangtag" => "#5066a0", "floppy" => "#537a4a", "badge" => "#6e9d41", _ => "#5b9028" };
     public bool SolidColorMode { get; init; }
     public float TextScale { get; init; } = 1;
-    public string StripColorTop { get; init; } = TemplateId.Value == "elite" ? "#6e9d41" : "#bc4d40";
-    public string StripColorMid { get; init; } = TemplateId.Value == "elite" ? "#dce16a" : "#fed072";
-    public string StripColorBottom { get; init; } = TemplateId.Value == "elite" ? "#ffff37" : "#fafafb";
+    public string StripColorTop { get; init; } = "#6e9d41";
+    public string StripColorMid { get; init; } = "#dce16a";
+    public string StripColorBottom { get; init; } = "#ffff37";
     public string EliteTopStripColor { get; init; } = "#82bf25";
-    public string GradColorBottom { get; init; } = TemplateId.Value == "elite" ? "#6e9d41" : "#1c2b59";
+    public string GradColorBottom { get; init; } = "#6e9d41";
     public float GradOpacity { get; init; } = 0.7f;
     public string BarcodeText { get; init; } = "";
     public bool BarcodeSyncEnglish { get; init; } = true;
@@ -102,7 +102,7 @@ public sealed record DocumentSnapshot(TemplateId TemplateId)
     public bool PortraitFlipH { get; init; }
     public bool PortraitFlipV { get; init; }
     public PortraitMask? PortraitMask { get; init; }
-    public bool PortraitAlphaLevelsEnabled { get; init; } = true;
+    public bool PortraitAlphaLevelsEnabled { get; init; } = TemplateId.Value is "ram" or "pass1" or "floppy" or "nameplate";
     public int PortraitAlphaBlack { get; init; } = 175;
     public int PortraitAlphaWhite { get; init; } = 241;
     public float PortraitAlphaGamma { get; init; } = 1;

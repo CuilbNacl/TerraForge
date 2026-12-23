@@ -7,7 +7,7 @@ namespace Merch.Rendering.Templates.BuiltIn;
 
 internal static class EliteRenderer
 {
-    internal static RenderResult Render(TemplateArtwork art)
+    internal static RenderResult? Render(TemplateArtwork art)
     {
         var doc = art.Document;
         float px = art.Px, py = art.Py, sx = art.Sx, sy = art.Sy;
@@ -77,6 +77,7 @@ internal static class EliteRenderer
             canvas.DrawBitmap(color, 0, 0);
             canvas.DrawBitmap(white, 0, 0);
         });
+        if (art.IsDragPreview) return art.CompletePreview([character], overlay);
         using var backBase = art.Surface(canvas =>
         {
             Fill(canvas, panel, art.Theme);
@@ -96,7 +97,7 @@ internal static class EliteRenderer
             art.Fonts.DrawShapedText(canvas, staff, 270.3f * px, 1208.4f * py, SKColors.White);
             art.DrawFactionLogo(canvas, 388 * px, 1607.4f * py, 397 * py, elite: true);
         });
-        using var opaque = art.Surface(canvas =>
+        using var opaque = art.PreviewOnly ? null : art.Surface(canvas =>
         {
             canvas.DrawBitmap(backBase, 0, 0);
             canvas.DrawBitmap(backTop, 0, 0);

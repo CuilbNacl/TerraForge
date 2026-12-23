@@ -25,15 +25,79 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
     internal SKColor Theme => Color(Top);
     internal SKRect Bounds => SKRect.Create(Width, Height);
 
+    internal bool IsDragPreview { get; set; }
+    internal bool PreviewOnly { get; set; }
+    internal int PreviewMaxEdge { get; set; }
+    internal PreviewSandwich? DragPreview { get; private set; }
+    private PreviewPortraitPlacement? _dragPlacement;
+    private RgbaBuffer? _dragMask;
+    private Action<SKCanvas>? _dragForeground;
+
+    internal void SetDragPortrait(PreviewPortraitPlacement placement, PortraitMask? mask, Action<SKCanvas>? clip = null)
+    {
+        _dragPlacement = placement;
+        if (mask is null && clip is null)
+            return;
+
+        using var alpha = Surface(canvas =>
+        {
+            if (clip is null)
+                canvas.Clear(SKColors.White);
+            else
+                clip(canvas);
+            if (mask is not null)
+                ApplyPortraitMask(canvas, mask);
+        });
+        _dragMask = DragBuffer(canvas => canvas.DrawBitmap(alpha, 0, 0));
+    }
+
+    // Preserve the original renderer's paint order, but route artwork above the portrait to its own texture.
+    internal void DrawFrontForeground(SKCanvas canvas, Action<SKCanvas> draw)
+    {
+        if (IsDragPreview)
+            _dragForeground = draw;
+        else
+            draw(canvas);
+    }
+
+    internal RenderResult? CompletePreview(SKBitmap[] underlay, params SKBitmap[] overlay)
+    {
+        DragPreview = new PreviewSandwich(
+            DragBuffer(canvas => DrawLayers(canvas, underlay)),
+            DragBuffer(canvas =>
+            {
+                _dragForeground?.Invoke(canvas);
+                DrawLayers(canvas, overlay);
+            }),
+            _dragMask, _dragPlacement ?? new(template.Id, Width, Height));
+        return null;
+
+        static void DrawLayers(SKCanvas canvas, SKBitmap[] layers)
+        {
+            foreach (var layer in layers)
+                canvas.DrawBitmap(layer, 0, 0);
+        }
+    }
+
+    private RgbaBuffer DragBuffer(Action<SKCanvas> paint)
+    {
+        float scale = Math.Min(1f, PreviewSandwich.MaxTextureEdge / (float)Math.Max(Width, Height));
+        int w = Math.Max(1, (int)MathF.Round(Width * scale));
+        int h = Math.Max(1, (int)MathF.Round(Height * scale));
+        using var bitmap = Raster.Draw(w, h, canvas =>
+        {
+            canvas.Scale(w / (float)Width, h / (float)Height);
+            paint(canvas);
+        });
+        return Raster.GetBuffer(bitmap);
+    }
+
     internal SKBitmap Surface(Action<SKCanvas> paint) => Raster.Draw(Width, Height, paint);
     internal string Asset(string name) => Path.Combine(assetsRoot, "templates", name);
     internal SKBitmap Svg(string name, string ink = "#ffffff", string? bottom = null, int? width = null, int? height = null)
         => SvgTemplateRenderer.Render(Asset(name), width ?? Width, height ?? Height, Top, bottom ?? Bottom, ink);
     internal void DrawSvg(SKCanvas canvas, string name, string ink = "#ffffff", string? bottom = null)
-    {
-        using var bitmap = Svg(name, ink, bottom);
-        canvas.DrawBitmap(bitmap, 0, 0);
-    }
+        => SvgTemplateRenderer.DrawCached(canvas, Asset(name), Width, Height, Top, bottom ?? Bottom, ink);
 
     internal static SKColor Color(string hex) => SvgTemplateRenderer.ParseColor(hex);
 
@@ -43,6 +107,11 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
             ? (Document.BackSilhouetteScale, template.Id == "elite" ? -Document.BackSilhouetteX : Document.BackSilhouetteX, Document.BackSilhouetteY)
             : ((float, float, float)?)null;
         var mask = Document.PortraitMask;
+        if (IsDragPreview)
+        {
+            SetDragPortrait(new(template.Id, Width, Height), template.Id == "ram" ? null : mask);
+            return;
+        }
         if (!Document.HasPortrait || mask is null || template.Id == "ram" || (mirrored && template.Id == "elite"))
         {
             DrawPortraitImage(canvas, Document.PortraitBytes, mirrored, Document.PortraitAlphaLevelsEnabled, transform, isMainPortrait: true);
@@ -108,6 +177,9 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
     internal void DrawPortraitImage(SKCanvas canvas, ReadOnlyMemory<byte> bytes, bool mirrored = false,
         bool levels = false, (float Scale, float X, float Y)? transform = null, SKPaint? paint = null, bool isMainPortrait = false)
     {
+        if (IsDragPreview && isMainPortrait)
+            return;
+
         bool useFilePath = isMainPortrait && !string.IsNullOrWhiteSpace(Document.PortraitFilePath) && File.Exists(Document.PortraitFilePath);
         if (!useFilePath && bytes.IsEmpty)
             return;
@@ -252,8 +324,36 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
 
     internal void Overlay(SKCanvas canvas, string name, SKRect? target = null)
     {
-        using var bitmap = DecodeStaticPng(Asset(name), name);
-        Raster.PaintBitmap(canvas, bitmap, target ?? Bounds);
+        DrawStaticPng(canvas, Asset(name), name, target ?? Bounds);
+    }
+
+    internal static void DrawStaticPng(SKCanvas canvas, string path, string label, SKRect target, SKPaint? paint = null)
+    {
+        string full = Path.GetFullPath(path);
+        var info = new FileInfo(full);
+        if (!info.Exists) throw new FileNotFoundException($"Missing PNG: {label}", full);
+        string key = OperatingSystem.IsWindows() ? full.ToUpperInvariant() : full;
+        lock (StaticPngGate)
+        {
+            if (StaticPngCache.TryGetValue(key, out var hit) && hit.Ticks == info.LastWriteTimeUtc.Ticks && hit.Length == info.Length)
+            {
+                Raster.PaintBitmap(canvas, hit.Bitmap, target, paint);
+                return;
+            }
+        }
+        var decoded = SKBitmap.Decode(full) ?? throw new InvalidDataException($"Invalid PNG: {label}");
+        lock (StaticPngGate)
+        {
+            if (StaticPngCache.TryGetValue(key, out var old)) old.Bitmap.Dispose();
+            StaticPngCache[key] = (info.LastWriteTimeUtc.Ticks, info.Length, decoded);
+            while (StaticPngCache.Count > 32)
+            {
+                var first = StaticPngCache.First();
+                first.Value.Bitmap.Dispose();
+                StaticPngCache.Remove(first.Key);
+            }
+            Raster.PaintBitmap(canvas, decoded, target, paint);
+        }
     }
 
     internal static void Fill(SKCanvas canvas, SKRect rect, SKColor color, SKBlendMode blend = SKBlendMode.SrcOver)
@@ -470,15 +570,6 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
     internal RenderResult Complete(SKBitmap portrait, SKBitmap color, SKBitmap white, SKBitmap readableBack,
         SKBitmap? overlay = null, SKBitmap? opaqueBack = null, int whiteX = 0, SKBitmap? previewWhite = null)
     {
-        using var back = Surface(canvas => DrawMirrored(canvas, readableBack));
-        using var ink = Surface(canvas =>
-        {
-            if (opaqueBack is null)
-                canvas.DrawBitmap(back, 0, 0);
-            else
-                DrawMirrored(canvas, opaqueBack);
-            Fill(canvas, Bounds, SKColors.Black, SKBlendMode.SrcIn);
-        });
         using var preview = Surface(canvas =>
         {
             canvas.DrawBitmap(portrait, 0, 0);
@@ -489,6 +580,23 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
                 canvas.DrawBitmap(color, 0, 0);
                 canvas.DrawBitmap(previewWhite ?? white, previewWhite is null ? whiteX : 0, 0);
             }
+        });
+        if (PreviewOnly)
+        {
+            return new RenderResult(template, [], Raster.GetBufferScaled(preview, PreviewMaxEdge))
+            {
+                BackPreview = Raster.GetBufferScaled(readableBack, PreviewMaxEdge)
+            };
+        }
+
+        using var back = Surface(canvas => DrawMirrored(canvas, readableBack));
+        using var ink = Surface(canvas =>
+        {
+            if (opaqueBack is null)
+                canvas.DrawBitmap(back, 0, 0);
+            else
+                DrawMirrored(canvas, opaqueBack);
+            Fill(canvas, Bounds, SKColors.Black, SKBlendMode.SrcIn);
         });
         var layers = new List<RenderedLayer>
         {

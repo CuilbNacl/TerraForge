@@ -15,13 +15,43 @@ public sealed class RenderService : IDisposable
         if (externalPackage is not null)
             return AkmtRenderer.Render(snapshot, externalPackage, assetsRoot, _fonts, _images);
 
+        return RenderBuiltIn(CreateArtwork(snapshot, assetsRoot, library))
+            ?? throw new InvalidOperationException("The built-in renderer did not produce an export result.");
+    }
+
+    public RenderResult RenderPreview(DocumentSnapshot snapshot, string assetsRoot, AkmtTemplatePackage? externalPackage = null, CustomLibraryStore? library = null, int maxPreviewEdge = 1280)
+    {
+        if (externalPackage is not null)
+            return AkmtRenderer.Render(snapshot, externalPackage, assetsRoot, _fonts, _images);
+
+        var art = CreateArtwork(snapshot, assetsRoot, library);
+        art.PreviewOnly = true;
+        art.PreviewMaxEdge = maxPreviewEdge;
+        return RenderBuiltIn(art)
+            ?? throw new InvalidOperationException("The built-in renderer did not produce a preview result.");
+    }
+
+    public PreviewSandwich RenderPreviewSandwich(DocumentSnapshot snapshot, string assetsRoot, CustomLibraryStore? library = null)
+    {
+        var art = CreateArtwork(snapshot, assetsRoot, library);
+        art.IsDragPreview = true;
+        RenderBuiltIn(art);
+        return art.DragPreview ?? throw new InvalidOperationException("The built-in renderer did not produce drag layers.");
+    }
+
+    private TemplateArtwork CreateArtwork(DocumentSnapshot snapshot, string assetsRoot, CustomLibraryStore? library)
+    {
         var definition = TemplateCatalog.Load(assetsRoot).Get(snapshot.TemplateId);
         if (!float.IsFinite(snapshot.TextScale) || snapshot.TextScale <= 0 || snapshot.TextScale > 10)
             throw new ArgumentOutOfRangeException(nameof(snapshot), "Text scale must be positive and at most 10.");
         SvgTemplateRenderer.ParseColor(snapshot.ColorTop);
         SvgTemplateRenderer.ParseColor(snapshot.ColorBottom);
-        var art = new TemplateArtwork(snapshot, definition, assetsRoot, _fonts, library, _images);
-        return definition.Id switch
+        return new TemplateArtwork(snapshot, definition, assetsRoot, _fonts, library, _images);
+    }
+
+    private static RenderResult? RenderBuiltIn(TemplateArtwork art)
+    {
+        return art.Definition.Id switch
         {
             "ram" => RamRenderer.Render(art),
             "pass1" => PassRenderer.Render(art, pass2: false),
@@ -37,7 +67,7 @@ public sealed class RenderService : IDisposable
             "floppy" => FloppyRenderer.Render(art),
             "hangtag" => HangtagRenderer.Render(art),
 #endif
-            _ => throw new InvalidOperationException($"No renderer registered for '{definition.Id}'.")
+            _ => throw new InvalidOperationException($"No renderer registered for '{art.Definition.Id}'.")
         };
     }
 

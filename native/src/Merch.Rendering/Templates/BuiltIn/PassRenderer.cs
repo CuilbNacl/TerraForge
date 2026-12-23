@@ -7,7 +7,10 @@ namespace Merch.Rendering.Templates.BuiltIn;
 
 internal static partial class PassRenderer
 {
-    internal static RenderResult Render(TemplateArtwork art, bool pass2)
+    private static readonly object DecoCacheGate = new();
+    private static (string Key, long Ticks, long Length, string Color, string White)? _decoCache;
+
+    internal static RenderResult? Render(TemplateArtwork art, bool pass2)
     {
         var doc = art.Document;
         float px = art.Px, py = art.Py;
@@ -17,7 +20,7 @@ internal static partial class PassRenderer
         string faction = Default(doc.FactionText, "RHODES ISLAND");
         string barcode = doc.BarcodeSyncEnglish ? english : Default(doc.BarcodeText, english);
         var ink = pass2 ? SKColors.Black : Color(doc.Pass1BarcodeSyncTheme ? art.Top : Default(doc.Pass1BarcodeColor ?? "", art.Top));
-        var (colorSvg, whiteSvg) = SplitFrontDecoSvg(File.ReadAllText(art.Asset("pass1-front-deco.svg")));
+        var (colorSvg, whiteSvg, decoKey) = LoadSplitFrontDeco(art.Asset("pass1-front-deco.svg"));
         var panel = new SKRect(0, split, art.Width, art.Height);
 
         using var character = art.Surface(canvas =>
@@ -26,23 +29,26 @@ internal static partial class PassRenderer
                 art.DrawPortraitImage(canvas, doc.BackgroundBytes);
             art.DrawPortrait(canvas);
             if (!pass2)
-            {
-                Fill(canvas, panel, art.Theme);
-                canvas.Save();
-                canvas.ClipRect(panel);
-                art.DrawFactionLogo(canvas, 715 * px, 1945 * py, 880 * py, elite: false);
-                canvas.Restore();
-            }
+                art.DrawFrontForeground(canvas, DrawCharacterPanel);
         });
+        void DrawCharacterPanel(SKCanvas canvas)
+        {
+            Fill(canvas, panel, art.Theme);
+            canvas.Save();
+            canvas.ClipRect(panel);
+            art.DrawFactionLogo(canvas, 715 * px, 1945 * py, 880 * py, elite: false);
+            canvas.Restore();
+        }
+
         using var color = art.Surface(canvas =>
         {
-            DrawDeco(canvas, art, colorSvg);
+            DrawDeco(canvas, art, colorSvg, $"{decoKey}|color");
             art.DrawNoiseBar(canvas, SKRect.Create(225 * px, 1419 * py, 26 * px, 1038 * py));
             DrawBarcode(canvas, 0, 195 * px);
         });
         using var white = art.Surface(canvas =>
         {
-            DrawDeco(canvas, art, whiteSvg);
+            DrawDeco(canvas, art, whiteSvg, $"{decoKey}|white");
             art.InlineName(canvas, english, doc.AlterSubName.Trim().ToUpperInvariant(),
                 171 * py * doc.TextScale, 104.17f * py * doc.TextScale, -0.031f, 910 * px, 274 * px, 1552 * py);
             art.Meta(canvas, code, Round(29 * py), 700, 274 * px, 1599 * py);
@@ -56,6 +62,7 @@ internal static partial class PassRenderer
             canvas.DrawBitmap(color, 0, 0);
             canvas.DrawBitmap(white, 0, 0);
         });
+        if (art.IsDragPreview) return art.CompletePreview([character], overlay);
         using var back = art.Surface(canvas =>
         {
             if (doc.HasPortrait)
@@ -69,8 +76,8 @@ internal static partial class PassRenderer
             }
             Fill(canvas, new SKRect(1050 * px, split, art.Width, art.Height), SKColors.White);
             art.DrawNoiseBar(canvas, SKRect.Create(1024 * px, 1419 * py, 26 * px, 1038 * py));
-            using var deco = art.Svg(pass2 ? "pass2-back-deco.svg" : "pass1-back-deco.svg", bottom: art.Top);
-            art.DrawMirrored(canvas, deco);
+            SvgTemplateRenderer.DrawCached(canvas, art.Asset(pass2 ? "pass2-back-deco.svg" : "pass1-back-deco.svg"),
+                art.Width, art.Height, art.Top, art.Top, "#ffffff", (c, bmp) => art.DrawMirrored(c, bmp));
 
             string meta = $"{Default(doc.ClassText, "VANGUARD")} / {faction}";
             if (pass2)
@@ -120,10 +127,25 @@ internal static partial class PassRenderer
             [0, 0.4f, 1]);
     }
 
-    private static void DrawDeco(SKCanvas canvas, TemplateArtwork art, string svg)
+    private static void DrawDeco(SKCanvas canvas, TemplateArtwork art, string svg, string cacheKey)
+        => SvgTemplateRenderer.DrawXmlCached(canvas, cacheKey, svg, art.Width, art.Height, art.Top, art.Bottom, "#ffffff");
+
+    private static (string Color, string White, string Key) LoadSplitFrontDeco(string path)
     {
-        using var bitmap = SvgTemplateRenderer.RenderXml(svg, art.Width, art.Height, art.Top, art.Bottom, "#ffffff");
-        canvas.DrawBitmap(bitmap, 0, 0);
+        string full = Path.GetFullPath(path);
+        var info = new FileInfo(full);
+        string key = $"{(OperatingSystem.IsWindows() ? full.ToUpperInvariant() : full)}|{info.LastWriteTimeUtc.Ticks}|{info.Length}";
+        lock (DecoCacheGate)
+        {
+            if (_decoCache is { } hit && hit.Key == key && hit.Ticks == info.LastWriteTimeUtc.Ticks && hit.Length == info.Length)
+                return (hit.Color, hit.White, key);
+        }
+        var (color, white) = SplitFrontDecoSvg(File.ReadAllText(full));
+        lock (DecoCacheGate)
+        {
+            _decoCache = (key, info.LastWriteTimeUtc.Ticks, info.Length, color, white);
+        }
+        return (color, white, key);
     }
 
     private static (string Color, string White) SplitFrontDecoSvg(string svg)

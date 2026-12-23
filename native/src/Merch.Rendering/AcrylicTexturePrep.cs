@@ -112,14 +112,15 @@ public static class AcrylicTexturePrep
             {
                 DrawBuffer(canvas, top, gw, gh);
             }
+            else if (textColor is not null || textWhite is not null)
+            {
+                // Prefer crisp color/white text layers over combined TextOverlay so broad diagonal gradients (pass1/pass2/elite) never smear dark ghost smudges.
+                if (textColor is not null) DrawLayer(canvas, textColor, gw, gh, srcW, srcH);
+                if (textWhite is not null) DrawLayer(canvas, textWhite, gw, gh, srcW, srcH);
+            }
             else if (textOverlay is not null)
             {
                 DrawLayer(canvas, textOverlay, gw, gh, srcW, srcH);
-            }
-            else
-            {
-                if (textColor is not null) DrawLayer(canvas, textColor, gw, gh, srcW, srcH);
-                if (textWhite is not null) DrawLayer(canvas, textWhite, gw, gh, srcW, srcH);
             }
             canvas.Restore();
             using var srcInWhite = new SKPaint { BlendMode = SKBlendMode.SrcIn, Color = new SKColor(255, 255, 255, 255) };

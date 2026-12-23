@@ -23,7 +23,7 @@ public sealed class V16ParityTests
             [
                 new AkmtLayerSpec
                 {
-                    Type = "text", Side = "front", Bind = "englishName", Font = "BebasNeue-Bold.otf",
+                    Type = "text", Side = "front", Bind = "englishName", Font = "Gilroy-ExtraBold.otf",
                     Color = "#FFFFFF", X = 40, Y = 100, FontSize = 90, MaxWidthPx = 220, Uppercase = true,
                     AutoRule = new AkmtAutoRuleSpec { Enabled = true, Position = "bottom", GapPx = 10, ThicknessPx = 6, Color = "#FF0000" }
                 }
@@ -199,5 +199,94 @@ public sealed class V16ParityTests
             }
         Assert.Equal(0, overflow);
     }
+
+    [Fact]
+    public void BadgeBackClassIconMatchesBadgeInkColor()
+    {
+        using var service = new RenderService();
+        // Default black ink
+        var blackDoc = new DocumentSnapshot(new TemplateId("badge")) { BadgeInkColor = "#000000" };
+        var blackRes = service.Render(blackDoc, AssetsRoot);
+        var blackBack = blackRes.BackPreview!;
+        // White ink
+        var whiteDoc = new DocumentSnapshot(new TemplateId("badge")) { BadgeInkColor = "#ffffff" };
+        var whiteRes = service.Render(whiteDoc, AssetsRoot);
+        var whiteBack = whiteRes.BackPreview!;
+
+        // Icon box sits at (155.5..250.65, 1383.2..1478.2) on 1370x2150.
+        // Sample solid frame pixels near the inner left edge of the icon square (159, 1400).
+        int idx = (1400 * blackBack.Width + 159) * 4;
+        Assert.True(blackBack.Pixels[idx] < 20 && blackBack.Pixels[idx + 1] < 20 && blackBack.Pixels[idx + 2] < 20,
+            $"Expected black badge icon frame, got RGB({blackBack.Pixels[idx]},{blackBack.Pixels[idx + 1]},{blackBack.Pixels[idx + 2]})");
+        Assert.True(whiteBack.Pixels[idx] > 235 && whiteBack.Pixels[idx + 1] > 235 && whiteBack.Pixels[idx + 2] > 235,
+            $"Expected white badge icon frame, got RGB({whiteBack.Pixels[idx]},{whiteBack.Pixels[idx + 1]},{whiteBack.Pixels[idx + 2]})");
+    }
 #endif
+
+    [Fact]
+    public void AlphaLevelsDefaultsMatchPerTemplatePolicy()
+    {
+        string[] enabled = ["ram", "pass1", "floppy", "nameplate"];
+        string[] disabled = ["pass2", "elite", "as25", "badge", "card", "endfield", "hangtag", "skinpass"];
+        foreach (string id in enabled)
+            Assert.True(new DocumentSnapshot(new TemplateId(id)).PortraitAlphaLevelsEnabled, $"{id} should default alpha levels ON");
+        foreach (string id in disabled)
+            Assert.False(new DocumentSnapshot(new TemplateId(id)).PortraitAlphaLevelsEnabled, $"{id} should default alpha levels OFF");
+    }
+
+    [Fact]
+    public void BarcodeTextChangesRenderedPixelsAcrossBarcodeTemplates()
+    {
+        using var service = new RenderService();
+#if EDITION_FULL
+        string[] ids = ["ram", "pass1", "pass2", "elite", "card", "skinpass"];
+#else
+        string[] ids = ["ram", "pass1", "pass2", "elite"];
+#endif
+        foreach (string id in ids)
+        {
+            var a = new DocumentSnapshot(new TemplateId(id)) { BarcodeSyncEnglish = false, BarcodeText = "ALPHA12" };
+            var b = new DocumentSnapshot(new TemplateId(id)) { BarcodeSyncEnglish = false, BarcodeText = "BRAVO34" };
+            var ra = service.Render(a, AssetsRoot);
+            var rb = service.Render(b, AssetsRoot);
+            int diff = 0;
+            var pa = ra.Preview.Pixels;
+            var pb = rb.Preview.Pixels;
+            for (int i = 0; i < pa.Length; i += 4)
+            {
+                if (pa[i] != pb[i] || pa[i + 1] != pb[i + 1] || pa[i + 2] != pb[i + 2] || pa[i + 3] != pb[i + 3])
+                    diff++;
+            }
+            Assert.True(diff > 500, $"Template '{id}' preview did not visibly change when BarcodeText changed (diff={diff}).");
+        }
+    }
+
+    [Fact]
+    public void Pass1AndPass2DefaultToYellowGreenPalette()
+    {
+        foreach (string id in new[] { "pass1", "pass2", "elite" })
+        {
+            var doc = new DocumentSnapshot(new TemplateId(id));
+            Assert.Equal("#6e9d41", doc.StripColorTop);
+            Assert.Equal("#dce16a", doc.StripColorMid);
+            Assert.Equal("#ffff37", doc.StripColorBottom);
+            Assert.Equal("#6e9d41", doc.GradColorBottom);
+        }
+    }
+
+    [Fact]
+    public void Pass1TextGhostExcludesDiagonalGradient()
+    {
+        using var service = new RenderService();
+        var doc = new DocumentSnapshot(new TemplateId("pass1")) { GradOpacity = 0.9f };
+        var res = service.Render(doc, AssetsRoot);
+        var sandwich = AcrylicTexturePrep.Prepare(res, maxTextureEdge: 1536, thicknessMm: 4f);
+        var ghost = sandwich.TextGhost;
+        // Sample an empty bottom-right background region inside the pass1 diagonal gradient
+        // (well below "STAFF" and left of bottom-right copyright logo — zero text/lines!).
+        int x = (int)(ghost.Width * 0.72);
+        int y = (int)(ghost.Height * 0.80);
+        int idx = (y * ghost.Width + x) * 4;
+        Assert.Equal(0, ghost.Pixels[idx + 3]);
+    }
 }

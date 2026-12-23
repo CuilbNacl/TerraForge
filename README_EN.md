@@ -6,7 +6,7 @@
   <img src="native/assets/shared/app-icon.png" alt="TerraForge Lite Icon" width="96" />
 </p>
 
-# TerraForge Lite v2.0.1 (formerly Arknights Merch Generator Lite)
+# TerraForge Lite v2.0.2 (formerly Arknights Merch Generator Lite)
 
 A **600 DPI print-grade native desktop custom merch generator (Lite Edition)** for *Arknights* fans and personal self-printing. Rebuilt from scratch in **C# / .NET 10 + Avalonia + SkiaSharp + HarfBuzzSharp + OpenGL / Direct3D 11** — **zero browser, zero WebView2, zero Electron** — featuring real GPU 3D acrylic bevel & refraction preview, smooth 20000×20000 portrait editing, exact factory `.ai` Bezier die-lines, and 600 DPI layered PSD export.
 
@@ -20,8 +20,8 @@ Grab packages from the **[Releases page](https://github.com/CuilbNacl/TerraForge
 
 | Platform | Package | Notes |
 | --- | --- | --- |
-| **Windows x64 (Installer)** | `TerraForge-Lite-v2.0.1-Setup-win-x64.exe` | **Recommended**. Custom install path (non-system drive default), zero C: drive leftovers, clean uninstall (keep or wipe user data) |
-| **Windows x64 (Portable)** | `TerraForge-Lite-v2.0.1-Portable-win-x64.zip` | Extract and run, no installation required |
+| **Windows x64 (Installer)** | `TerraForge-Lite-v2.0.2-Setup-win-x64.exe` | **Recommended**. Custom install path (non-system drive default), zero C: drive leftovers, clean uninstall (keep or wipe user data) |
+| **Windows x64 (Portable)** | `TerraForge-Lite-v2.0.2-Portable-win-x64.zip` | Extract and run, no installation required |
 | **Linux / macOS (Planned)** | `AppImage` / `tar.gz` / `DMG` | Cross-platform scripts & GitHub Actions workflow included; macOS packages will be unsigned/ad-hoc initially |
 
 - **Legacy Online Web Edition (v1.x)**: 👉 **[Launch in Browser](https://cuilbnacl.github.io/TerraForge/)** (`docs/` remains online for quick browser use; new development happens on v2.0 native).
@@ -33,7 +33,7 @@ Grab packages from the **[Releases page](https://github.com/CuilbNacl/TerraForge
 - **True Native Architecture**: `.NET 10` + `Avalonia` + `SkiaSharp` + `HarfBuzzSharp` with shared rendering/export engine across Windows, Linux, and macOS.
 - **4 Core Templates + External `.akmt` Import**: Includes **RAM Stick**, **Pass · E1**, **Pass · E2**, and **Pass · Elite** (only 2 bundled fonts: `BebasNeue-Bold` under SIL OFL 1.1 with English + standard Russian Cyrillic support, and Xiaomi's free-for-commercial-use `MiSansVF` — all commercial fonts removed), plus `.akmt` external template package import.
 - **Photoshop-Grade Canvas & 20K Portraits**: Spacebar/middle-mouse pan, Alt+wheel zoom, rulers/guides/snapping, 8-handle free transform (rotate, H/V flip, Shift unlock aspect), backed by streaming PNG downsampling for smooth 20000×20000 images.
-- **GPU-Accelerated 3D Acrylic Preview**: Dual independent/synced rotation, soft studio shadows (13-tap Gaussian backdrop + floating text/line ghosts), exact `.ai` Bezier die-lines (rounded corners + PASS 45° chamfer), **front-only micro-bevel + side-wall TIR refraction**, adaptive/fixed contour backgrounds, and transparent 3D PNG export.
+- **GPU-Accelerated 3D Acrylic Preview**: Dual independent/synced rotation, soft studio shadows (2-pass 17-tap Gaussian blur backdrop + clean floating text/line ghosts), exact `.ai` Bezier die-lines (rounded corners + PASS 45° chamfer), **front-only micro-bevel + side-wall TIR refraction**, adaptive/fixed contour backgrounds, and transparent 3D PNG export.
 - **PS-Style Color Picker & Dynamic Gradient Swatches**: SB square + Hue strip + HEX + Windows global eyedropper (default ON), plus persistent diagonal gradient swatches.
 - **Print-Ready Export**: Promo sheets, per-layer print inspection, 600 DPI 8-bit/16-bit layered PSD import/export, Pen Cutout Studio, and inline numeric input for every slider.
 

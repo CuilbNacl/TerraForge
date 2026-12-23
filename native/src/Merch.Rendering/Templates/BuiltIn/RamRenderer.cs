@@ -10,18 +10,16 @@ internal static class RamRenderer
     private const int WhiteWidth = 807;
     private const int BackBarWidth = 353;
 
-    internal static RenderResult Render(TemplateArtwork art)
+    internal static RenderResult? Render(TemplateArtwork art)
     {
         var doc = art.Document;
         float sx = art.Sx, sy = art.Sy;
-        using var decoTop = art.Svg("ai1-white-deco.svg", doc.BarTopTextColor);
-        using var decoBottom = art.Svg("ai1-white-deco.svg", doc.BarBottomTextColor);
         using var color = Raster.Draw(Split, art.Height, canvas =>
         {
             art.DrawSvg(canvas, "ai1-color.svg");
             canvas.Save();
             canvas.ClipRect(SKRect.Create(Split, 1400));
-            canvas.DrawBitmap(decoTop, 0, 0);
+            SvgTemplateRenderer.DrawCached(canvas, art.Asset("ai1-white-deco.svg"), art.Width, art.Height, art.Top, art.Bottom, doc.BarTopTextColor);
             canvas.Translate(17.5f * sx, Y(301));
             canvas.RotateDegrees(90);
             var topInk = Color(doc.BarTopTextColor);
@@ -32,7 +30,7 @@ internal static class RamRenderer
 
             canvas.Save();
             canvas.ClipRect(new SKRect(0, 1400, Split, art.Height));
-            canvas.DrawBitmap(decoBottom, 0, 0);
+            SvgTemplateRenderer.DrawCached(canvas, art.Asset("ai1-white-deco.svg"), art.Width, art.Height, art.Top, art.Bottom, doc.BarBottomTextColor);
             var ink = Color(doc.BarBottomTextColor);
             Rotated(canvas, doc.CopyrightText, 10.2f * sx, Y(145), 4.1f, 600, 1.2f, ink);
             Rotated(canvas, doc.ClassText, 15.5f * sx, Y(64.75f), 4.8031f, 600, 0.8f, ink);
@@ -68,9 +66,8 @@ internal static class RamRenderer
             DrawRun(canvas, name, 35.1426f * sx, top, ink);
             DrawRun(canvas, code, 29.8809f * sx, codeTop, ink);
         });
-        using var white = Raster.Crop(whiteArt, Split, WhiteWidth);
+        using var white = art.PreviewOnly ? null : Raster.Crop(whiteArt, Split, WhiteWidth);
 
-        using var logo = art.Svg("logo-arknights.svg", doc.LogoColor);
         using var character = art.Surface(canvas =>
         {
             art.DrawSvg(canvas, "ai2.svg", doc.LogoColor);
@@ -79,6 +76,7 @@ internal static class RamRenderer
             art.DrawPortrait(canvas);
         });
 
+        if (art.IsDragPreview) return art.CompletePreview([character], color, whiteArt);
         using var back = art.Surface(canvas =>
         {
             if (doc.HasPortrait)
@@ -102,17 +100,17 @@ internal static class RamRenderer
                 using var opacity = new SKPaint { Color = SKColors.White.WithAlpha(AlphaByte(doc.BackSilhouetteOpacity)) };
                 canvas.DrawBitmap(silhouette, 0, 0, opacity);
             }
-            using var bar = art.Svg("ai3.svg", doc.LogoColor);
             canvas.Save();
             canvas.ClipRect(SKRect.Create(BackBarWidth, art.Height));
-            art.DrawMirrored(canvas, bar);
+            SvgTemplateRenderer.DrawCached(canvas, art.Asset("ai3.svg"), art.Width, art.Height, art.Top, art.Bottom, doc.LogoColor,
+                (c, bmp) => art.DrawMirrored(c, bmp));
             canvas.Restore();
             DrawWatermark(canvas, art);
             DrawBarcode(canvas, art.Width - 120.217f * sx, Y(328.439f));
             DrawLogo(canvas, true);
         });
 
-        return art.Complete(character, color, white, back, whiteX: Split, previewWhite: whiteArt);
+        return art.Complete(character, color, white ?? whiteArt, back, whiteX: Split, previewWhite: whiteArt);
 
         float Y(float point) => art.Height - point * sy;
 
@@ -155,7 +153,7 @@ internal static class RamRenderer
                     if (backSide)
                         canvas.Scale(-1, 1);
                     canvas.Translate(-1029, -cy);
-                    canvas.DrawBitmap(logo, 0, 0);
+                    SvgTemplateRenderer.DrawCached(canvas, art.Asset("logo-arknights.svg"), art.Width, art.Height, art.Top, art.Bottom, doc.LogoColor);
                     break;
                 case LogoMode.Image when !doc.CustomLogoBytes.IsEmpty:
                 {
