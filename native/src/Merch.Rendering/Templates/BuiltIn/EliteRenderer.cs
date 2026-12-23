@@ -1,4 +1,5 @@
 using Merch.Core;
+using Merch.Rendering.Fonts;
 using SkiaSharp;
 using static Merch.Rendering.Templates.BuiltIn.TemplateArtwork;
 
@@ -34,9 +35,13 @@ internal static class EliteRenderer
             float y = (294.803f - 184.9438f) * sy;
             float right = (137.48f - 3.4016f) * sx;
             float max = right - x;
-            var main = art.Fonts.ShapeAndMeasure(english, art.FontPath(Bebas), 21.3941f * sy * doc.TextScale);
+            const float tracking = -0.031f;
+            float mainSize = 21.3941f * sy * doc.TextScale;
+            ShapedRun ShapeMain(float size) => art.Fonts.ShapeAndMeasure(english, art.FontPath(Bebas), size,
+                null, MathF.Round(tracking * size * 100) / 100 / size);
+            var main = ShapeMain(mainSize);
             if (main.Width > max)
-                main = art.Fonts.ShapeAndMeasure(english, main.FontPath, main.SizePx * max / main.Width);
+                main = ShapeMain(main.SizePx * max / main.Width);
 
             if (sub.Length == 0)
                 art.Fonts.DrawShapedText(canvas, main, x, y, SKColors.White);
