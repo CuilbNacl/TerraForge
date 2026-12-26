@@ -18,8 +18,17 @@ public static class AkmtRenderer
         var bounds = SKRect.Create(w, h);
         var manifestLayers = pkg.Manifest.Layers ?? [];
 
+        string? usedPortraitStamp = null;
         SKBitmap DrawSide(string side) => DrawLayers(doc, pkg, def, assetsRoot, fonts, images,
-            manifestLayers.Where(l => l is not null && string.Equals(l.Side, side, StringComparison.OrdinalIgnoreCase)));
+            manifestLayers.Where(l => l is not null && string.Equals(l.Side, side, StringComparison.OrdinalIgnoreCase)),
+            onPortraitStamp: stamp =>
+            {
+                if (string.IsNullOrEmpty(stamp)) return;
+                if (usedPortraitStamp is not null && !string.Equals(usedPortraitStamp, stamp, StringComparison.Ordinal))
+                    throw new PortraitSourceException(doc.PortraitFilePath ?? "", PortraitSourceFailureReason.Modified,
+                        "Portrait source file changed mid-render.");
+                usedPortraitStamp = stamp;
+            });
         using var front = DrawSide("front");
         using var backReadable = DrawSide("back");
         using var backMirrored = Raster.Draw(w, h, c =>
@@ -43,7 +52,8 @@ public static class AkmtRenderer
         };
         return new RenderResult(def, Array.AsReadOnly(layers), Raster.GetBuffer(front))
         {
-            BackPreview = Raster.GetBuffer(backReadable)
+            BackPreview = Raster.GetBuffer(backReadable),
+            PortraitSourceStamp = usedPortraitStamp
         };
     }
 
@@ -66,7 +76,8 @@ public static class AkmtRenderer
     }
 
     private static SKBitmap DrawLayers(DocumentSnapshot doc, AkmtTemplatePackage pkg, TemplateDefinition def,
-        string assetsRoot, FontEngine fonts, BitmapDecodeCache? images, IEnumerable<AkmtLayerSpec> layers, int maxEdge = 0)
+        string assetsRoot, FontEngine fonts, BitmapDecodeCache? images, IEnumerable<AkmtLayerSpec> layers, int maxEdge = 0,
+        Action<string?>? onPortraitStamp = null)
     {
         int w = def.Width, h = def.Height;
         float scale = maxEdge > 0 ? Math.Min(1f, maxEdge / (float)Math.Max(w, h)) : 1f;
@@ -117,21 +128,34 @@ public static class AkmtRenderer
                     }
                     case "portrait":
                     {
-                        bool useFilePath = !string.IsNullOrWhiteSpace(doc.PortraitFilePath) && File.Exists(doc.PortraitFilePath);
-                        if (!useFilePath && doc.PortraitBytes.IsEmpty) break;
-                        int maxEdge = doc.PortraitMaxDecodeEdge > 0 ? doc.PortraitMaxDecodeEdge : 0;
+                        bool useFilePath = doc.PortraitAsset.IsEmpty && !string.IsNullOrWhiteSpace(doc.PortraitFilePath);
+                        if (!useFilePath && doc.PortraitAsset.IsEmpty) break;
+                        int portraitMaxEdge = doc.PortraitMaxDecodeEdge > 0 ? doc.PortraitMaxDecodeEdge : 0;
                         string? cacheKey = doc.PortraitRevision > 0 ? (useFilePath ? $"pf:{doc.PortraitRevision}" : $"pb:{doc.PortraitRevision}") : null;
                         using var lease = images is not null
                             ? (useFilePath
-                                ? images.DecodeFile(doc.PortraitFilePath!, cacheKey ?? $"pf:{doc.PortraitFilePath}", maxEdge)
-                                : images.Decode(doc.PortraitBytes, cacheKey: cacheKey, maxEdge: maxEdge))
+                                ? images.DecodeFile(doc.PortraitFilePath!, cacheKey ?? $"pf:{doc.PortraitFilePath}", portraitMaxEdge)
+                                : images.Decode(doc.PortraitAsset, cacheKey: cacheKey, maxEdge: portraitMaxEdge))
                             : default;
                         SKBitmap? owned = null;
+                        string? localStamp = null;
                         if (images is null)
                         {
-                            using Stream ps = useFilePath ? File.OpenRead(doc.PortraitFilePath!) : new MemoryStream(doc.PortraitBytes.ToArray(), false);
-                            owned = BitmapDecodeCache.DecodeStreamBounded(ps, maxEdge);
+                            if (useFilePath)
+                            {
+                                var (fs, st) = PortraitSourceValidator.OpenAndStampReadableFile(doc.PortraitFilePath!, requireFullContentHash: portraitMaxEdge <= 0);
+                                localStamp = st.CacheToken;
+                                using (fs)
+                                    owned = BitmapDecodeCache.DecodeStreamBounded(fs, portraitMaxEdge);
+                            }
+                            else
+                            {
+                                using var ps = doc.PortraitAsset.OpenReadStream();
+                                owned = BitmapDecodeCache.DecodeStreamBounded(ps, portraitMaxEdge);
+                            }
                         }
+                        if (useFilePath)
+                            onPortraitStamp?.Invoke(images is not null ? lease!.SourceStampToken : localStamp);
                         using var cleanupOwned = owned;
                         var source = images is not null ? lease!.Bitmap : owned!;
                         using var adjusted = doc.PortraitAlphaLevelsEnabled ? source.Copy() : null;

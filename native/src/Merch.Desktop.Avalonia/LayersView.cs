@@ -21,12 +21,17 @@ internal sealed class LayersView : UserControl
     private bool _english;
     private UiTheme _theme;
     private bool _exporting;
+    private volatile bool _detached;
+    private int _resultRev;
+    private int _sourceMainRevision;
     private RgbaBuffer? _currentBuffer;
     private int _currentDpi = 600;
     private string _currentTemplateId = "layer";
     private string? _lastTemplateId;
     private readonly Dictionary<string, bool> _savedVisibility = new(StringComparer.Ordinal);
     private WriteableBitmap? _bmp;
+
+    public Func<string, int, bool>? CanCommitExport { get; set; }
 
     private readonly Border _canvasFrame = new() { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), ClipToBounds = true, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     private readonly Image _preview = new() { Stretch = Stretch.Uniform };
@@ -81,7 +86,8 @@ internal sealed class LayersView : UserControl
         _compositeMode.IsCheckedChanged += (_, _) => UpdatePreview();
         _list.SelectionChanged += (_, _) => { if (_compositeMode.IsChecked != true) UpdatePreview(); };
         _exportBtn.Click += async (_, _) => await ExportCurrentAsync();
-        DetachedFromVisualTree += (_, _) => DisposeBitmap();
+        DetachedFromVisualTree += (_, _) => { _detached = true; Interlocked.Increment(ref _resultRev); DisposeBitmap(); };
+        AttachedToVisualTree += (_, _) => _detached = false;
 
         ApplyThemeAndLanguage(_theme, _english);
     }
@@ -109,9 +115,21 @@ internal sealed class LayersView : UserControl
         foreach (var cb in _visibleBoxes) cb.Foreground = theme.Text;
     }
 
-    public void SetResult(RenderResult? result)
+    public void InvalidateResult(string? message = null)
     {
+        Interlocked.Increment(ref _resultRev);
+        _result = null;
+        _currentBuffer = null;
+        _exportBtn.IsEnabled = false;
+        if (!string.IsNullOrWhiteSpace(message))
+            _info.Text = message;
+    }
+
+    public void SetResult(RenderResult? result, int mainRevision = 0)
+    {
+        Interlocked.Increment(ref _resultRev);
         _result = result;
+        _sourceMainRevision = mainRevision;
         _checksPanel.Children.Clear();
         _list.ItemsSource = null;
         if (result is null)
@@ -219,12 +237,17 @@ internal sealed class LayersView : UserControl
     private async Task ExportCurrentAsync()
     {
         if (_exporting || _currentBuffer is null) return;
+        string tplId = _currentTemplateId;
+        int mainRev = _sourceMainRevision;
+        if (!(CanCommitExport?.Invoke(tplId, mainRev) ?? true)) return;
         var top = TopLevel.GetTopLevel(this);
         if (top is null) return;
         _exporting = true;
         var snap = _currentBuffer;
         int dpi = _currentDpi;
-        string tplId = _currentTemplateId;
+        int expectedRev = Volatile.Read(ref _resultRev);
+        var guard = CanCommitExport;
+        bool IsStillValid() => !_detached && expectedRev == Volatile.Read(ref _resultRev) && (guard?.Invoke(tplId, mainRev) ?? true);
         try
         {
             var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
@@ -236,20 +259,48 @@ internal sealed class LayersView : UserControl
                 ShowOverwritePrompt = true
             });
             if (file is null) return;
+            using var sf = file;
+            if (!IsStillValid() || _currentBuffer is null)
+            {
+                _info.Text = I18n.T(_english, "源图或当前文档状态已变更，已取消导出", "Source or document changed; export canceled");
+                return;
+            }
             byte[] encoded = await Task.Run(() =>
             {
                 using var ms = new MemoryStream();
                 PngExport.Write(ms, snap, dpi);
                 return ms.ToArray();
             });
-            using var sf = file;
-            await using var stream = await sf.OpenWriteAsync();
-            if (stream.CanSeek) stream.SetLength(0);
-            await stream.WriteAsync(encoded);
-            _info.Text = I18n.T(_english, $"已导出 {sf.Name}", $"Exported {sf.Name}");
+            if (!IsStillValid() || _currentBuffer is null)
+            {
+                _info.Text = I18n.T(_english, "源图或当前文档状态已变更，已取消导出", "Source or document changed; export canceled");
+                return;
+            }
+            string? localPath = sf.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(localPath))
+            {
+                await Task.Run(() => PairedExportWriter.WriteSingleAtomic(localPath, encoded, isPsd: false, preCommitGuard: IsStillValid));
+            }
+            else
+            {
+                await using var stream = await sf.OpenWriteAsync();
+                if (!IsStillValid())
+                {
+                    _info.Text = I18n.T(_english, "源图或当前文档状态已变更，已取消导出", "Source or document changed; export canceled");
+                    return;
+                }
+                if (stream.CanSeek) stream.SetLength(0);
+                await stream.WriteAsync(encoded);
+            }
+            if (expectedRev == Volatile.Read(ref _resultRev))
+                _info.Text = I18n.T(_english, $"已导出 {sf.Name}", $"Exported {sf.Name}");
+        }
+        catch (OperationCanceledException)
+        {
+            _info.Text = I18n.T(_english, "源图或当前文档状态已变更，已取消导出", "Source or document changed; export canceled");
         }
         catch (Exception ex) { _info.Text = ex.GetBaseException().Message; }
-        finally { _exporting = false; }
+        finally { _exporting = false; _exportBtn.IsEnabled = _currentBuffer is not null && (CanCommitExport?.Invoke(_currentTemplateId, _sourceMainRevision) ?? true); }
     }
 
     private void DisposeBitmap()

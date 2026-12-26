@@ -26,7 +26,7 @@ internal static partial class PassRenderer
         using var character = art.Surface(canvas =>
         {
             if (pass2)
-                art.DrawPortraitImage(canvas, doc.BackgroundBytes);
+                art.DrawPortraitImage(canvas, doc.BackgroundAsset);
             art.DrawPortrait(canvas);
             if (!pass2)
                 art.DrawFrontForeground(canvas, DrawCharacterPanel);
@@ -59,8 +59,8 @@ internal static partial class PassRenderer
         using var overlay = art.Surface(canvas =>
         {
             DrawGradient(canvas, art, split, false);
-            canvas.DrawBitmap(color, 0, 0);
-            canvas.DrawBitmap(white, 0, 0);
+            art.DrawSurface(canvas, color);
+            art.DrawSurface(canvas, white);
         });
         if (art.IsDragPreview) return art.CompletePreview([character], overlay);
         using var back = art.Surface(canvas =>
@@ -77,7 +77,7 @@ internal static partial class PassRenderer
             Fill(canvas, new SKRect(1050 * px, split, art.Width, art.Height), SKColors.White);
             art.DrawNoiseBar(canvas, SKRect.Create(1024 * px, 1419 * py, 26 * px, 1038 * py));
             SvgTemplateRenderer.DrawCached(canvas, art.Asset(pass2 ? "pass2-back-deco.svg" : "pass1-back-deco.svg"),
-                art.Width, art.Height, art.Top, art.Top, "#ffffff", (c, bmp) => art.DrawMirrored(c, bmp));
+                art.SurfaceWidth, art.SurfaceHeight, art.Top, art.Top, "#ffffff", (c, bmp) => art.DrawMirrored(c, bmp));
 
             string meta = $"{Default(doc.ClassText, "VANGUARD")} / {faction}";
             if (pass2)
@@ -129,7 +129,8 @@ internal static partial class PassRenderer
     }
 
     private static void DrawDeco(SKCanvas canvas, TemplateArtwork art, string svg, string cacheKey)
-        => SvgTemplateRenderer.DrawXmlCached(canvas, cacheKey, svg, art.Width, art.Height, art.Top, art.Bottom, "#ffffff");
+        => SvgTemplateRenderer.DrawXmlCached(canvas, cacheKey, svg, art.SurfaceWidth, art.SurfaceHeight, art.Top, art.Bottom, "#ffffff",
+            art.IsScaledSurface ? (c, bmp) => Raster.PaintBitmap(c, bmp, art.Bounds) : null);
 
     private static (string Color, string White, string Key) LoadSplitFrontDeco(string path)
     {

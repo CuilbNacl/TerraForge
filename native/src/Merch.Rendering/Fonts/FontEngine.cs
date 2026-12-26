@@ -140,6 +140,27 @@ public sealed class FontEngine : IDisposable
         }
     }
 
+    internal SKRect TightGlyphBounds(ShapedRun run)
+    {
+        if (run.Glyphs.Count == 0)
+            return SKRect.Empty;
+        lock (_gate)
+        {
+            using var font = new SKFont(GetFont(run.FontPath).Typeface, run.SizePx);
+            var bounds = SKRect.Empty;
+            foreach (var glyph in run.Glyphs)
+            {
+                using var path = font.GetGlyphPath(checked((ushort)glyph.GlyphId));
+                if (path is null || path.IsEmpty)
+                    continue;
+                var rect = path.TightBounds;
+                rect.Offset(glyph.X, glyph.Y);
+                bounds = bounds.IsEmpty ? rect : SKRect.Union(bounds, rect);
+            }
+            return bounds;
+        }
+    }
+
     internal float MiddleBaseline(ShapedRun run)
     {
         lock (_gate)

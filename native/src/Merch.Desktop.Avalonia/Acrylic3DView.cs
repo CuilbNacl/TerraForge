@@ -102,6 +102,7 @@ internal sealed class Acrylic3DView : UserControl
     private readonly DispatcherTimer _autoTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
     private ContourMeshBuilder.AcrylicSlabMesh? _currentMesh;
     private AcrylicTexturePrep.SandwichTextures? _currentSandwich;
+    private string? _initializedTemplateId;
     private int _prepRev;
     private int _readyRev;
     private int _bgRev;
@@ -202,6 +203,8 @@ internal sealed class Acrylic3DView : UserControl
         LostFocus += (_, _) => _spacePressed = false;
         DetachedFromVisualTree += (_, _) =>
         {
+            _detached = true;
+            Interlocked.Increment(ref _prepRev);
             _spacePressed = false;
             _autoTimer.Stop();
             _cpuCts?.Cancel();
@@ -212,6 +215,7 @@ internal sealed class Acrylic3DView : UserControl
             _cpuImage.Source = null;
             _cpuBitmap?.Dispose(); _cpuBitmap = null;
         };
+        AttachedToVisualTree += (_, _) => _detached = false;
 
         _viewport.Focusable = true;
         _viewport.FocusAdorner = null;
@@ -394,7 +398,7 @@ internal sealed class Acrylic3DView : UserControl
         float tMm = (float)_thicknessSlider.Value;
         var src = _source;
         bool hole = _nameplateHasHole;
-        int myRev = ++_prepRev;
+        int myRev = Interlocked.Increment(ref _prepRev);
         _ = Task.Run(() =>
         {
             var contour = TemplateContours.ForTemplate(src.Template.Id, (float)src.Template.ArtboardW, (float)src.Template.ArtboardH, hole, tMm);
@@ -406,7 +410,7 @@ internal sealed class Acrylic3DView : UserControl
                 _currentMesh = mesh;
                 _currentSandwich = sandwich;
                 _glControl.SetScene(src.Template.Id, mesh, sandwich, tMm);
-                _readyRev = myRev;
+                Volatile.Write(ref _readyRev, myRev);
                 PushParams();
             });
         });
@@ -532,9 +536,19 @@ internal sealed class Acrylic3DView : UserControl
             : I18n.T(_english, "GPU 加速 · 刀线倒角", "GPU · Bevel Cutline");
     }
 
-    public void SetSource(RenderResult? source, string assetsRoot, string themeHex, bool nameplateHasHole = true, bool resetCamera = false)
+    public void InvalidateResult(string? message = null)
+    {
+        Interlocked.Increment(ref _prepRev);
+        _source = null;
+        _exportTransBtn.IsEnabled = _exportPromoBtn.IsEnabled = false;
+        if (!string.IsNullOrWhiteSpace(message))
+            _statusInline.Text = message;
+    }
+
+    public void SetSource(RenderResult? source, string assetsRoot, string themeHex, bool nameplateHasHole = true, bool resetCamera = false, int mainRevision = 0)
     {
         _source = source;
+        _sourceMainRevision = mainRevision;
         _assetsRoot = assetsRoot;
         _themeHex = string.IsNullOrWhiteSpace(themeHex) ? "#dce16a" : themeHex;
         _nameplateHasHole = nameplateHasHole;
@@ -545,10 +559,12 @@ internal sealed class Acrylic3DView : UserControl
         }
 
         _exportTransBtn.IsEnabled = _exportPromoBtn.IsEnabled = false;
-        int myRev = ++_prepRev;
+        int myRev = Interlocked.Increment(ref _prepRev);
+        bool templateChanged = !string.Equals(_initializedTemplateId, source.Template.Id, StringComparison.OrdinalIgnoreCase);
         float tMm = (float)source.Template.ThicknessMm;
-        if (resetCamera)
+        if (templateChanged)
         {
+            _initializedTemplateId = source.Template.Id;
             _suppressUi = true;
             _thicknessSlider.Value = Math.Clamp(tMm, _thicknessSlider.Minimum, _thicknessSlider.Maximum);
             _frontAngleSlider.Value = 0;
@@ -556,8 +572,10 @@ internal sealed class Acrylic3DView : UserControl
             _suppressUi = false;
             UpdateLabels();
         }
+        bool shouldResetView = templateChanged || resetCamera;
         float useThick = (float)_thicknessSlider.Value;
         bool hole = _nameplateHasHole;
+        _statusInline.Text = "";
 
         RefreshBackground();
 
@@ -574,9 +592,9 @@ internal sealed class Acrylic3DView : UserControl
                     _currentMesh = mesh;
                     _currentSandwich = sandwich;
                     _glControl.SetScene(source.Template.Id, mesh, sandwich, useThick);
-                    _readyRev = myRev;
+                    Volatile.Write(ref _readyRev, myRev);
                     _exportTransBtn.IsEnabled = _exportPromoBtn.IsEnabled = !_exporting;
-                    if (resetCamera) SetPreset("hero");
+                    if (shouldResetView) SetPreset("hero");
                     PushParams();
                 });
             }
@@ -716,12 +734,24 @@ internal sealed class Acrylic3DView : UserControl
         }, cts.Token);
     }
 
+    public Func<string, int, bool>? CanCommitExport { get; set; }
+    private volatile bool _detached;
+    private int _sourceMainRevision;
+
     private async Task ExportPngAsync(bool transparent)
     {
-        if (_exporting || _source is null || _readyRev != _prepRev) return;
+        if (_exporting || _source is null || _readyRev != Volatile.Read(ref _prepRev)) return;
+        string expectedTplId = _source.Template.Id;
+        int mainRev = _sourceMainRevision;
+        if (!(CanCommitExport?.Invoke(expectedTplId, mainRev) ?? true)) return;
         if (TopLevel.GetTopLevel(this) is not { } top) return;
         _exporting = true;
         _exportTransBtn.IsEnabled = _exportPromoBtn.IsEnabled = false;
+        int expectedPrepRev = Volatile.Read(ref _prepRev);
+        var guard = CanCommitExport;
+        bool IsStillValid() => !_detached && expectedPrepRev == Volatile.Read(ref _prepRev)
+            && Volatile.Read(ref _readyRev) == expectedPrepRev
+            && (guard?.Invoke(expectedTplId, mainRev) ?? true);
         try
         {
             string suffix = transparent ? "3d-transparent" : "3d-promo";
@@ -730,12 +760,18 @@ internal sealed class Acrylic3DView : UserControl
                 Title = transparent
                     ? I18n.T(_english, "导出透明底 3D PNG", "Export Transparent 3D PNG")
                     : I18n.T(_english, "导出 3D 宣传图", "Export 3D Promo PNG"),
-                SuggestedFileName = $"{_source.Template.Id.Replace(':', '_')}-{suffix}",
+                SuggestedFileName = $"{expectedTplId.Replace(':', '_')}-{suffix}",
                 DefaultExtension = "png",
                 FileTypeChoices = [new FilePickerFileType("PNG") { Patterns = ["*.png"] }],
                 ShowOverwritePrompt = true
             });
             if (file is null) return;
+            using var saved = file;
+            if (!IsStillValid() || _source is null || !string.Equals(_source.Template.Id, expectedTplId, StringComparison.Ordinal))
+            {
+                _statusInline.Text = I18n.T(_english, "源图或模板状态已变更，已取消 3D 导出", "Source or template changed; 3D export canceled");
+                return;
+            }
             _statusInline.Text = I18n.T(_english, "正在渲染 1600×1600 3D PNG…", "Rendering 1600×1600 3D PNG…");
 
             const int exportSize = 1600;
@@ -743,6 +779,12 @@ internal sealed class Acrylic3DView : UserControl
             RgbaBuffer fg = _glControl.IsHardwareActive
                 ? await _glControl.ExportFrameAsync(exportSize, includeShadow)
                 : await Task.Run(() => RenderCpuExport(exportSize));
+
+            if (!IsStillValid() || _source is null)
+            {
+                _statusInline.Text = I18n.T(_english, "源图或模板状态已变更，已取消 3D 导出", "Source or template changed; 3D export canceled");
+                return;
+            }
 
             RgbaBuffer finalBuf = transparent || _bgMode == AcrylicBgMode.Transparent
                 ? fg
@@ -754,11 +796,33 @@ internal sealed class Acrylic3DView : UserControl
                 PngExport.Write(ms, finalBuf, 300);
                 return ms.ToArray();
             });
-            using var saved = file;
-            await using var outStream = await saved.OpenWriteAsync();
-            if (outStream.CanSeek) outStream.SetLength(0);
-            await outStream.WriteAsync(encoded);
-            _statusInline.Text = I18n.T(_english, $"已导出 {saved.Name}", $"Exported {saved.Name}");
+            if (!IsStillValid() || _source is null)
+            {
+                _statusInline.Text = I18n.T(_english, "源图或模板状态已变更，已取消 3D 导出", "Source or template changed; 3D export canceled");
+                return;
+            }
+            string? localPath = saved.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(localPath))
+            {
+                await Task.Run(() => PairedExportWriter.WriteSingleAtomic(localPath, encoded, isPsd: false, preCommitGuard: IsStillValid));
+            }
+            else
+            {
+                await using var outStream = await saved.OpenWriteAsync();
+                if (!IsStillValid())
+                {
+                    _statusInline.Text = I18n.T(_english, "源图或模板状态已变更，已取消 3D 导出", "Source or template changed; 3D export canceled");
+                    return;
+                }
+                if (outStream.CanSeek) outStream.SetLength(0);
+                await outStream.WriteAsync(encoded);
+            }
+            if (expectedPrepRev == Volatile.Read(ref _prepRev))
+                _statusInline.Text = I18n.T(_english, $"已导出 {saved.Name}", $"Exported {saved.Name}");
+        }
+        catch (OperationCanceledException)
+        {
+            _statusInline.Text = I18n.T(_english, "源图或模板状态已变更，已取消 3D 导出", "Source or template changed; 3D export canceled");
         }
         catch (Exception ex)
         {
@@ -767,7 +831,9 @@ internal sealed class Acrylic3DView : UserControl
         finally
         {
             _exporting = false;
-            _exportTransBtn.IsEnabled = _exportPromoBtn.IsEnabled = _source is not null && _readyRev == _prepRev;
+            _exportTransBtn.IsEnabled = _exportPromoBtn.IsEnabled = _source is not null
+                && Volatile.Read(ref _readyRev) == Volatile.Read(ref _prepRev)
+                && (CanCommitExport?.Invoke(_source.Template.Id, _sourceMainRevision) ?? true);
         }
     }
 

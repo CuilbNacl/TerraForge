@@ -29,6 +29,7 @@ internal sealed class LivePortraitStageControl : Control
     private double _portraitW;
     private double _portraitH;
     private double _portraitAngleDeg;
+    private double _portraitOpacity = 1.0;
     private bool _flipH;
     private bool _flipV;
 
@@ -64,15 +65,17 @@ internal sealed class LivePortraitStageControl : Control
     }
 
     public void ShowLiveDrag(int docW, int docH, double x, double y, double w, double h,
-        double angleDeg, bool flipH, bool flipV, bool layered, Rect? linkedBackgroundRect = null)
+        double angleDeg, bool flipH, bool flipV, bool layered, Rect? linkedBackgroundRect = null, double portraitOpacity = 1.0)
     {
         if (_portraitProxyBmp is null || docW <= 0 || docH <= 0 || !double.IsFinite(x + y + w + h) || w <= 0 || h <= 0)
             return;
 
+        double clampedOp = Math.Clamp(portraitOpacity, 0.0, 1.0);
         bool changed = !_liveDrag || _layered != layered || _docW != docW || _docH != docH
             || Math.Abs(_portraitX - x) > 0.01 || Math.Abs(_portraitY - y) > 0.01
             || Math.Abs(_portraitW - w) > 0.01 || Math.Abs(_portraitH - h) > 0.01
-            || Math.Abs(_portraitAngleDeg - angleDeg) > 0.01 || _flipH != flipH || _flipV != flipV
+            || Math.Abs(_portraitAngleDeg - angleDeg) > 0.01 || Math.Abs(_portraitOpacity - clampedOp) > 0.001
+            || _flipH != flipH || _flipV != flipV
             || _linkedBackgroundRect != linkedBackgroundRect;
 
         _liveDrag = true;
@@ -84,6 +87,7 @@ internal sealed class LivePortraitStageControl : Control
         _portraitW = w;
         _portraitH = h;
         _portraitAngleDeg = angleDeg;
+        _portraitOpacity = clampedOp;
         _flipH = flipH;
         _flipV = flipV;
         _linkedBackgroundRect = linkedBackgroundRect;
@@ -145,16 +149,21 @@ internal sealed class LivePortraitStageControl : Control
         var src = new Rect(0, 0, proxy.PixelSize.Width, proxy.PixelSize.Height);
         var portraitRect = new Rect(-dw * 0.5, -dh * 0.5, dw, dh);
 
-        if (_layered && _maskBrush is { } mask)
+        if (_portraitOpacity > 0.001)
         {
-            using (context.PushOpacityMask(mask, dest))
-            using (context.PushTransform(matrix))
-                context.DrawImage(proxy, src, portraitRect);
-        }
-        else
-        {
-            using (context.PushTransform(matrix))
-                context.DrawImage(proxy, src, portraitRect);
+            if (_layered && _maskBrush is { } mask)
+            {
+                using (context.PushOpacityMask(mask, dest))
+                using (context.PushOpacity(_portraitOpacity))
+                using (context.PushTransform(matrix))
+                    context.DrawImage(proxy, src, portraitRect);
+            }
+            else
+            {
+                using (context.PushOpacity(_portraitOpacity))
+                using (context.PushTransform(matrix))
+                    context.DrawImage(proxy, src, portraitRect);
+            }
         }
 
         if (_layered && _overlayBmp is { } overlay)

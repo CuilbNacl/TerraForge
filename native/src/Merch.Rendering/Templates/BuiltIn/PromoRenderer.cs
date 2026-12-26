@@ -37,8 +37,8 @@ public static class PromoRenderer
 
         if (id is "pass1" or "pass2" or "endfield" or "elite" or "as25" or "skinpass")
         {
-            using var bgSrc = (id is "pass2" or "endfield" or "as25") && !doc.BackgroundBytes.IsEmpty
-                ? SKBitmap.Decode(doc.BackgroundBytes.ToArray())
+            using var bgSrc = (id is "pass2" or "endfield" or "as25") && !doc.BackgroundAsset.IsEmpty
+                ? DecodePromoBackground(doc.BackgroundAsset)
                 : null;
             return RenderPassPromo(tplDir, bg, frontBmp, backBmp, bgSrc, doc);
         }
@@ -259,6 +259,12 @@ public static class PromoRenderer
             new SKPoint(rect.Left, rect.Top), new SKPoint(rect.Right, rect.Bottom),
             [new SKColor(255, 255, 255, 20), new SKColor(255, 255, 255, 0), new SKColor(255, 255, 255, 15), new SKColor(0, 0, 0, 10)],
             [0f, 0.35f, 0.55f, 1f]);
+    }
+
+    private static SKBitmap? DecodePromoBackground(ImmutableMediaBytes asset)
+    {
+        using var stream = asset.OpenReadStream();
+        return BitmapDecodeCache.DecodeStreamBounded(stream, 0);
     }
 
     private static SKBitmap ToBitmap(RgbaBuffer buf)

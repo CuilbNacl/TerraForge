@@ -61,7 +61,7 @@ internal static class EliteRenderer
                     Fill(surface, SKRect.Create(left - 10 * px, y - ascent - 8 * py, secondary.Width + 34 * px,
                         ascent + descent + 28 * py), SKColors.Black, SKBlendMode.DstOut);
                 });
-                canvas.DrawBitmap(masked, 0, 0);
+                art.DrawSurface(canvas, masked);
                 art.Fonts.DrawShapedText(canvas, secondary, left, y, SKColors.White);
             }
 
@@ -74,8 +74,8 @@ internal static class EliteRenderer
         using var overlay = art.Surface(canvas =>
         {
             DrawGradient(canvas, art, panel, false);
-            canvas.DrawBitmap(color, 0, 0);
-            canvas.DrawBitmap(white, 0, 0);
+            art.DrawSurface(canvas, color);
+            art.DrawSurface(canvas, white);
         });
         if (art.IsDragPreview) return art.CompletePreview([character], overlay);
         using var backBase = art.Surface(canvas =>
@@ -99,14 +99,14 @@ internal static class EliteRenderer
         });
         using var opaque = art.PreviewOnly ? null : art.Surface(canvas =>
         {
-            canvas.DrawBitmap(backBase, 0, 0);
-            canvas.DrawBitmap(backTop, 0, 0);
+            art.DrawSurface(canvas, backBase);
+            art.DrawSurface(canvas, backTop);
         });
         using var back = art.Surface(canvas =>
         {
-            canvas.DrawBitmap(backBase, 0, 0);
+            art.DrawSurface(canvas, backBase);
             DrawGradient(canvas, art, panel, true);
-            canvas.DrawBitmap(backTop, 0, 0);
+            art.DrawSurface(canvas, backTop);
         });
         return art.Complete(character, color, white, back, overlay, opaque);
     }

@@ -26,12 +26,65 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
     internal SKRect Bounds => SKRect.Create(Width, Height);
 
     internal bool IsDragPreview { get; set; }
+    internal bool IsBackDragPreview { get; set; }
     internal bool PreviewOnly { get; set; }
     internal int PreviewMaxEdge { get; set; }
+    internal string? UsedPortraitSourceStamp { get; private set; }
     internal PreviewSandwich? DragPreview { get; private set; }
+
+    internal void RecordPortraitSourceStamp(string? stampToken)
+    {
+        if (string.IsNullOrEmpty(stampToken)) return;
+        if (UsedPortraitSourceStamp is not null && !string.Equals(UsedPortraitSourceStamp, stampToken, StringComparison.Ordinal))
+        {
+            throw new PortraitSourceException(Document.PortraitFilePath ?? "", PortraitSourceFailureReason.Modified,
+                "Portrait source file changed mid-render; aborting to avoid mixed front/back pixels.");
+        }
+        UsedPortraitSourceStamp = stampToken;
+    }
+    internal BackPreviewSandwich? BackDragPreview { get; private set; }
     private PreviewPortraitPlacement? _dragPlacement;
     private RgbaBuffer? _dragMask;
     private Action<SKCanvas>? _dragForeground;
+
+    internal int EffectiveMaxEdge => IsDragPreview || IsBackDragPreview
+        ? PreviewSandwich.MaxTextureEdge
+        : (PreviewOnly && PreviewMaxEdge > 0 ? PreviewMaxEdge : 0);
+
+    internal int SurfaceWidth
+    {
+        get
+        {
+            int cap = EffectiveMaxEdge;
+            int maxDim = Math.Max(Width, Height);
+            if (cap <= 0 || maxDim <= cap) return Width;
+            return Math.Max(1, (int)MathF.Round(Width * (cap / (float)maxDim)));
+        }
+    }
+
+    internal int SurfaceHeight
+    {
+        get
+        {
+            int cap = EffectiveMaxEdge;
+            int maxDim = Math.Max(Width, Height);
+            if (cap <= 0 || maxDim <= cap) return Height;
+            return Math.Max(1, (int)MathF.Round(Height * (cap / (float)maxDim)));
+        }
+    }
+
+    internal float SurfaceScaleX => SurfaceWidth / (float)Width;
+    internal float SurfaceScaleY => SurfaceHeight / (float)Height;
+    internal bool IsScaledSurface => SurfaceWidth != Width || SurfaceHeight != Height;
+
+    /// <summary>
+    /// Preview decode cap for non-main images (backgrounds / back images) so 9600×9600 assets do not
+    /// allocate 350+ MiB during interactive preview while keeping full original resolution on export.
+    /// </summary>
+    internal int SecondaryDecodeMaxEdge =>
+        PreviewOnly || IsDragPreview || IsBackDragPreview
+            ? Math.Clamp(Math.Max(SurfaceWidth, SurfaceHeight) * 2, 1600, 2560)
+            : (Document.PortraitMaxDecodeEdge > 0 ? Document.PortraitMaxDecodeEdge : 0);
 
     internal void SetDragPortrait(PreviewPortraitPlacement placement, PortraitMask? mask, Action<SKCanvas>? clip = null)
     {
@@ -48,7 +101,7 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
             if (mask is not null)
                 ApplyPortraitMask(canvas, mask);
         });
-        _dragMask = DragBuffer(canvas => canvas.DrawBitmap(alpha, 0, 0));
+        _dragMask = SurfaceToDragBuffer(alpha);
     }
 
     // Preserve the original renderer's paint order, but route artwork above the portrait to its own texture.
@@ -72,14 +125,25 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
             _dragMask, _dragPlacement ?? new(template.Id, Width, Height));
         return null;
 
-        static void DrawLayers(SKCanvas canvas, SKBitmap[] layers)
+        void DrawLayers(SKCanvas canvas, SKBitmap[] layers)
         {
             foreach (var layer in layers)
-                canvas.DrawBitmap(layer, 0, 0);
+                DrawSurface(canvas, layer);
         }
     }
 
-    internal void AttachLinkedBackground(ReadOnlyMemory<byte> source, string clip)
+    internal RenderResult? CompleteBackPreview(SKBitmap underlay, SKBitmap overlay, SKBitmap? mask, float opacity, bool useLuminosity = false)
+    {
+        BackDragPreview = new BackPreviewSandwich(
+            SurfaceToDragBuffer(underlay),
+            SurfaceToDragBuffer(overlay),
+            mask is null ? null : SurfaceToDragBuffer(mask),
+            Math.Clamp(opacity, 0f, 1f),
+            useLuminosity);
+        return null;
+    }
+
+    internal void AttachLinkedBackground(ImmutableMediaBytes source, string clip)
     {
         if (source.IsEmpty || DragPreview is null) return;
         var proxy = BitmapDecodeCache.BuildProxyRgba(null, source, PreviewSandwich.MaxTextureEdge, false, 0, 255, 1);
@@ -88,6 +152,13 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
             LinkedBackground = proxy,
             LinkedBackgroundClip = DragBuffer(c => Overlay(c, clip))
         };
+    }
+
+    private RgbaBuffer SurfaceToDragBuffer(SKBitmap surface)
+    {
+        if (Math.Max(surface.Width, surface.Height) <= PreviewSandwich.MaxTextureEdge)
+            return Raster.GetBuffer(surface);
+        return Raster.GetBufferScaled(surface, PreviewSandwich.MaxTextureEdge);
     }
 
     private RgbaBuffer DragBuffer(Action<SKCanvas> paint)
@@ -103,12 +174,39 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
         return Raster.GetBuffer(bitmap);
     }
 
-    internal SKBitmap Surface(Action<SKCanvas> paint) => Raster.Draw(Width, Height, paint);
+    internal SKBitmap Surface(Action<SKCanvas> paint) => Raster.Draw(SurfaceWidth, SurfaceHeight, canvas =>
+    {
+        if (IsScaledSurface)
+            canvas.Scale(SurfaceScaleX, SurfaceScaleY);
+        paint(canvas);
+    });
+
+    internal SKBitmap SubSurface(int docW, int docH, Action<SKCanvas> paint)
+    {
+        int sw = IsScaledSurface ? Math.Max(1, (int)MathF.Round(docW * SurfaceScaleX)) : docW;
+        int sh = IsScaledSurface ? Math.Max(1, (int)MathF.Round(docH * SurfaceScaleY)) : docH;
+        return Raster.Draw(sw, sh, canvas =>
+        {
+            if (sw != docW || sh != docH)
+                canvas.Scale(sw / (float)docW, sh / (float)docH);
+            paint(canvas);
+        });
+    }
+
+    internal void DrawSurface(SKCanvas canvas, SKBitmap surface, SKPaint? paint = null)
+    {
+        if (!IsScaledSurface && surface.Width == Width && surface.Height == Height)
+            canvas.DrawBitmap(surface, 0, 0, paint);
+        else
+            Raster.PaintBitmap(canvas, surface, Bounds, paint);
+    }
+
     internal string Asset(string name) => Path.Combine(assetsRoot, "templates", name);
     internal SKBitmap Svg(string name, string ink = "#ffffff", string? bottom = null, int? width = null, int? height = null)
-        => SvgTemplateRenderer.Render(Asset(name), width ?? Width, height ?? Height, Top, bottom ?? Bottom, ink);
+        => SvgTemplateRenderer.Render(Asset(name), width ?? SurfaceWidth, height ?? SurfaceHeight, Top, bottom ?? Bottom, ink);
     internal void DrawSvg(SKCanvas canvas, string name, string ink = "#ffffff", string? bottom = null)
-        => SvgTemplateRenderer.DrawCached(canvas, Asset(name), Width, Height, Top, bottom ?? Bottom, ink);
+        => SvgTemplateRenderer.DrawCached(canvas, Asset(name), SurfaceWidth, SurfaceHeight, Top, bottom ?? Bottom, ink,
+            IsScaledSurface ? (c, bmp) => Raster.PaintBitmap(c, bmp, Bounds) : null);
 
     internal static SKColor Color(string hex) => SvgTemplateRenderer.ParseColor(hex);
 
@@ -125,18 +223,18 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
         }
         if (!Document.HasPortrait || mask is null || (mirrored && template.Id is "ram" or "elite"))
         {
-            DrawPortraitImage(canvas, Document.PortraitBytes, mirrored, Document.PortraitAlphaLevelsEnabled, transform, isMainPortrait: true);
+            DrawPortraitImage(canvas, Document.PortraitAsset, mirrored, Document.PortraitAlphaLevelsEnabled, transform, isMainPortrait: true);
             return;
         }
         using var clipped = Surface(surface =>
         {
-            DrawPortraitImage(surface, Document.PortraitBytes, levels: Document.PortraitAlphaLevelsEnabled, isMainPortrait: true);
+            DrawPortraitImage(surface, Document.PortraitAsset, levels: Document.PortraitAlphaLevelsEnabled, isMainPortrait: true);
             ApplyPortraitMask(surface, mask);
         });
         if (mirrored)
             DrawMirrored(canvas, clipped);
         else
-            canvas.DrawBitmap(clipped, 0, 0);
+            DrawSurface(canvas, clipped);
     }
 
     internal void ApplyPortraitMask(SKCanvas canvas, PortraitMask mask)
@@ -144,38 +242,42 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
         SKRect? frame = template.Id == "nameplate"
             ? new SKRect(Width * PortraitPlacement.NameplateFrameLeft, 0, Width * PortraitPlacement.NameplateFrameRight, Height)
             : null;
-        using var alpha = CutoutRaster.BuildMask(Width, Height, 1, 1, mask, frame);
+        int mw = SurfaceWidth, mh = SurfaceHeight;
+        using var alpha = CutoutRaster.BuildMask(mw, mh, SurfaceScaleX, SurfaceScaleY, mask, frame);
         using var clip = new SKPaint { BlendMode = SKBlendMode.DstIn };
-        canvas.DrawBitmap(alpha, 0, 0, clip);
+        DrawSurface(canvas, alpha, clip);
     }
 
-    internal void DrawPortraitImage(SKCanvas canvas, ReadOnlyMemory<byte> bytes, bool mirrored = false,
+    internal void DrawPortraitImage(SKCanvas canvas, ImmutableMediaBytes asset, bool mirrored = false,
         bool levels = false, (float Scale, float X, float Y)? transform = null, SKPaint? paint = null, bool isMainPortrait = false)
     {
         if (IsDragPreview && isMainPortrait)
             return;
 
-        bool useFilePath = isMainPortrait && !string.IsNullOrWhiteSpace(Document.PortraitFilePath) && File.Exists(Document.PortraitFilePath);
-        if (!useFilePath && bytes.IsEmpty)
+        bool useFilePath = isMainPortrait && asset.IsEmpty && !string.IsNullOrWhiteSpace(Document.PortraitFilePath);
+        if (!useFilePath && asset.IsEmpty)
             return;
 
         int maxEdge = isMainPortrait
             ? (Document.PortraitMaxDecodeEdge > 0 ? Document.PortraitMaxDecodeEdge : 0)
-            : 0;
+            : SecondaryDecodeMaxEdge;
         string? cacheKey = isMainPortrait && Document.PortraitRevision > 0
             ? (useFilePath ? $"pf:{Document.PortraitRevision}" : $"pb:{Document.PortraitRevision}")
-            : null;
+            : (!isMainPortrait ? $"mb:{asset.AssetId}" : null);
 
+        string? uncachedStamp = null;
         using var ownedFallback = images is null
-            ? (useFilePath ? DecodeFileUncached(Document.PortraitFilePath!, maxEdge) : DecodeUncached(bytes))
+            ? (useFilePath ? DecodeFileUncached(Document.PortraitFilePath!, maxEdge, out uncachedStamp) : DecodeUncached(asset, maxEdge))
             : null;
         using var lease = images is not null
             ? (isMainPortrait
-                ? images.DecodeWithLevels(bytes, Document.PortraitFilePath, cacheKey, maxEdge,
+                ? images.DecodeWithLevels(asset, Document.PortraitFilePath, cacheKey, maxEdge,
                     levels, Document.PortraitAlphaBlack, Document.PortraitAlphaWhite, Document.PortraitAlphaGamma,
                     "The portrait could not be decoded.")
-                : images.Decode(bytes, "The portrait could not be decoded.", cacheKey, maxEdge))
+                : images.Decode(asset, "The portrait could not be decoded.", cacheKey, maxEdge))
             : default;
+        if (isMainPortrait && useFilePath)
+            RecordPortraitSourceStamp(images is not null ? lease!.SourceStampToken : uncachedStamp);
         var source = images is not null ? lease!.Bitmap : ownedFallback!;
         using var adjusted = (images is null || !isMainPortrait) && levels ? source.Copy() : null;
         var portrait = adjusted ?? source;
@@ -212,23 +314,29 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
         canvas.Restore();
     }
 
-    private static SKBitmap DecodeFileUncached(string path, int maxEdge)
+    private static SKBitmap DecodeFileUncached(string path, int maxEdge, out string stampToken)
     {
-        using var fs = File.OpenRead(path);
-        return BitmapDecodeCache.DecodeStreamBounded(fs, maxEdge, "The portrait could not be decoded.");
+        var (fs, stamp) = PortraitSourceValidator.OpenAndStampReadableFile(path, requireFullContentHash: maxEdge <= 0);
+        stampToken = stamp.CacheToken;
+        using (fs)
+        {
+            try
+            {
+                return BitmapDecodeCache.DecodeStreamBounded(fs, maxEdge, "The portrait could not be decoded.");
+            }
+            catch (PortraitSourceException) { throw; }
+            catch (InvalidDataException ex)
+            {
+                throw new PortraitSourceException(path, PortraitSourceFailureReason.Corrupted,
+                    $"Portrait source file is corrupted or unsupported: {Path.GetFileName(path)}", ex);
+            }
+        }
     }
 
-    private static SKBitmap DecodeUncached(ReadOnlyMemory<byte> bytes)
+    private static SKBitmap DecodeUncached(ImmutableMediaBytes asset, int maxEdge = 0)
     {
-        using var image = SKImage.FromEncodedData(bytes.Span)
-            ?? throw new InvalidDataException("The portrait could not be decoded.");
-        var portrait = new SKBitmap(image.Width, image.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
-        if (!image.ReadPixels(portrait.Info, portrait.GetPixels(), portrait.RowBytes, 0, 0))
-        {
-            portrait.Dispose();
-            throw new InvalidDataException("The portrait pixels could not be decoded.");
-        }
-        return portrait;
+        using var stream = asset.OpenReadStream();
+        return BitmapDecodeCache.DecodeStreamBounded(stream, maxEdge, "The portrait could not be decoded.");
     }
 
     internal void ApplyAlphaLevels(SKBitmap bitmap)
@@ -264,7 +372,7 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
     {
         canvas.Save();
         DrawMirrorX(canvas);
-        canvas.DrawBitmap(bitmap, 0, 0);
+        DrawSurface(canvas, bitmap);
         canvas.Restore();
     }
 
@@ -350,7 +458,7 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
 
     internal void GradientMask(SKCanvas canvas, string name, Action<SKCanvas> draw, bool mirrorMaskX = false)
     {
-        using var mask = DecodeStaticPng(Asset(name), name);
+        string path = Asset(name);
         using var gradient = Surface(surface =>
         {
             draw(surface);
@@ -360,15 +468,15 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
                 surface.Save();
                 surface.Translate(Width, 0);
                 surface.Scale(-1, 1);
-                Raster.PaintBitmap(surface, mask, Bounds, blend);
+                DrawStaticPng(surface, path, name, Bounds, blend);
                 surface.Restore();
             }
             else
             {
-                Raster.PaintBitmap(surface, mask, Bounds, blend);
+                DrawStaticPng(surface, path, name, Bounds, blend);
             }
         });
-        canvas.DrawBitmap(gradient, 0, 0);
+        DrawSurface(canvas, gradient);
     }
 
     internal void DrawAlphaTinted(SKCanvas canvas, Action<SKCanvas> drawMask, Action<SKCanvas> tint)
@@ -378,21 +486,20 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
             drawMask(surface);
             tint(surface);
         });
-        canvas.DrawBitmap(layer, 0, 0);
+        DrawSurface(canvas, layer);
     }
 
     internal void DrawNoiseBar(SKCanvas canvas, SKRect rect)
     {
-        int w = Math.Max(1, (int)MathF.Floor(rect.Width + 0.5f));
-        int h = Math.Max(1, (int)MathF.Floor(rect.Height + 0.5f));
+        int w = Math.Max(1, (int)MathF.Floor(rect.Width * SurfaceScaleX + 0.5f));
+        int h = Math.Max(1, (int)MathF.Floor(rect.Height * SurfaceScaleY + 0.5f));
         var bounds = SKRect.Create(w, h);
-        using var texture = DecodeStaticPng(Asset("pass1-noise-bw.png"), "pass1-noise-bw.png");
         using var strip = Raster.Draw(w, h, surface =>
         {
             Gradient(surface, bounds, new(), new(0, h),
                 [Color(Document.StripColorTop), Color(Document.StripColorMid), Color(Document.StripColorBottom)], [0, 0.5f, 1]);
             using var overlay = new SKPaint { BlendMode = SKBlendMode.Overlay };
-            Raster.PaintBitmap(surface, texture, bounds, overlay);
+            DrawStaticPng(surface, Asset("pass1-noise-bw.png"), "pass1-noise-bw.png", bounds, overlay);
         });
         Raster.PaintBitmap(canvas, strip, rect);
     }
@@ -440,11 +547,13 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
     internal void TrackLogo(SKRect target, float x, float y, float px, float py, bool back,
         SKCanvas? canvas = null, bool rotation = false)
     {
-        if (IsDragPreview || target.IsEmpty) return;
+        if (IsDragPreview || IsBackDragPreview || target.IsEmpty) return;
         var tr = StageElementPlacement.LogoPlacement(Document);
         if (tr.Scale <= 0) return;
-        // Recover neutral artwork bounds from the same destination rectangle used for drawing.
+        // Recover neutral artwork bounds in full document pixels, removing any preview surface scale.
         var matrix = canvas?.TotalMatrix ?? SKMatrix.Identity;
+        if (canvas is not null && IsScaledSurface)
+            matrix = SKMatrix.Concat(SKMatrix.CreateScale(1f / SurfaceScaleX, 1f / SurfaceScaleY), matrix);
         var pivot = matrix.MapPoint(x, y);
         var rect = matrix.MapRect(target);
         px *= matrix.ScaleX;
@@ -539,14 +648,17 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
 
         if (id == "custom" || id.StartsWith("user-faction-", StringComparison.Ordinal))
         {
-            var customBytes = id.StartsWith("user-faction-", StringComparison.Ordinal)
-                ? library?.TryReadFactionBytes(id)
-                : (Document.CustomLogoBytes.IsEmpty ? null : Document.CustomLogoBytes.ToArray());
-            if (customBytes is not { Length: > 0 })
+            bool fromLibrary = id.StartsWith("user-faction-", StringComparison.Ordinal);
+            byte[]? libBytes = fromLibrary ? library?.TryReadFactionBytes(id) : null;
+            ReadOnlySpan<byte> customSpan = fromLibrary
+                ? (libBytes is { Length: > 0 } ? libBytes : ReadOnlySpan<byte>.Empty)
+                : Document.CustomLogoAsset.InternalSpan;
+            if (customSpan.IsEmpty)
                 return;
-            using var image = IsSvgBytes(customBytes)
-                ? SvgTemplateRenderer.RenderXml(System.Text.Encoding.UTF8.GetString(customBytes), Math.Max(1, (int)size), Math.Max(1, (int)size), Top, Bottom, "#FFFFFF")
-                : SKBitmap.Decode(customBytes) ?? throw new InvalidDataException("Invalid custom faction logo.");
+            using var image = IsSvgBytes(customSpan)
+                ? SvgTemplateRenderer.RenderXml(System.Text.Encoding.UTF8.GetString(customSpan), Math.Max(1, (int)size), Math.Max(1, (int)size), Top, Bottom, "#FFFFFF")
+                : (fromLibrary ? SKBitmap.Decode(libBytes!) : DecodeCustomAssetBitmap(Document.CustomLogoAsset))
+                    ?? throw new InvalidDataException("Invalid custom faction logo.");
             float fit = size / (elite ? Math.Max(image.Width, image.Height) : image.Height);
             float w = image.Width * fit, h = image.Height * fit;
             using var tint = elite && Document.LogoTintImage ? SKColorFilter.CreateBlendMode(SKColors.White, SKBlendMode.SrcIn) : null;
@@ -555,6 +667,12 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
             TrackLogo(InkRect(image, target), x, y, Px, Py, elite);
             Raster.PaintBitmap(canvas, image, target, paint);
             return;
+
+            static SKBitmap? DecodeCustomAssetBitmap(ImmutableMediaBytes asset)
+            {
+                using var s = asset.OpenReadStream();
+                return SKBitmap.Decode(s);
+            }
         }
 
         using var factions = JsonDocument.Parse(File.ReadAllText(Asset("factions.json")));
@@ -632,13 +750,21 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
     {
         using var preview = Surface(canvas =>
         {
-            canvas.DrawBitmap(portrait, 0, 0);
+            DrawSurface(canvas, portrait);
             if (overlay is not null)
-                canvas.DrawBitmap(overlay, 0, 0);
+                DrawSurface(canvas, overlay);
             else
             {
-                canvas.DrawBitmap(color, 0, 0);
-                canvas.DrawBitmap(previewWhite ?? white, previewWhite is null ? whiteX : 0, 0);
+                if (color.Width == SurfaceWidth && color.Height == SurfaceHeight)
+                    DrawSurface(canvas, color);
+                else
+                    Raster.PaintBitmap(canvas, color, SKRect.Create(color.Width / SurfaceScaleX, Height));
+                if (previewWhite is not null)
+                    DrawSurface(canvas, previewWhite);
+                else if (!IsScaledSurface)
+                    canvas.DrawBitmap(white, whiteX, 0);
+                else
+                    Raster.PaintBitmap(canvas, white, SKRect.Create(whiteX, 0, Width - whiteX, Height));
             }
         });
         if (PreviewOnly)

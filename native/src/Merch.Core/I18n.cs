@@ -8,8 +8,8 @@ public static class I18n
     {
         bool isLite = string.Equals(edition, "Lite", StringComparison.OrdinalIgnoreCase);
         if (english)
-            return isLite ? "TerraForge Lite v2.0.3" : "TerraForge v2.0.3";
-        return isLite ? "TerraForge Lite · 泰拉造物工坊 v2.0.3" : "TerraForge · 泰拉造物工坊 v2.0.3";
+            return isLite ? "TerraForge Lite v2.0.4" : "TerraForge v2.0.4";
+        return isLite ? "TerraForge Lite · 泰拉造物工坊 v2.0.4" : "TerraForge · 泰拉造物工坊 v2.0.4";
     }
 
     public static string PortraitSection(bool en) => T(en, "立绘与抠图", "Portrait & Cutout");

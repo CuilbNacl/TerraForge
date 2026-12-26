@@ -67,7 +67,7 @@ jobs:
           name: dist-windows-x64-lite
           path: |
             native/release_package/TerraForge-Lite-*-Setup-win-x64.exe
-            native/release_package/*-精简版-win-x64.zip
+            native/release_package/TerraForge-Lite-*-Portable-win-x64.zip
           if-no-files-found: error
 
   linux:

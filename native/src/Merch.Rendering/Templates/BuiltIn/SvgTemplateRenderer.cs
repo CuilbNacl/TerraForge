@@ -27,10 +27,11 @@ public static class SvgTemplateRenderer
         DrawFromCache(canvas, rasterKey, xml, width, height, colorTop, colorBottom, barInk, paint);
     }
 
-    internal static void DrawXmlCached(SKCanvas canvas, string cacheKey, string source, int width, int height, string colorTop, string colorBottom, string barInk)
+    internal static void DrawXmlCached(SKCanvas canvas, string cacheKey, string source, int width, int height, string colorTop, string colorBottom, string barInk,
+        Action<SKCanvas, SKBitmap>? paint = null)
     {
         string rasterKey = $"{cacheKey}|{width}x{height}|{colorTop}|{colorBottom}|{barInk}";
-        DrawFromCache(canvas, rasterKey, source, width, height, colorTop, colorBottom, barInk, paint: null);
+        DrawFromCache(canvas, rasterKey, source, width, height, colorTop, colorBottom, barInk, paint);
     }
 
     internal static SKBitmap RenderXmlCached(string cacheKey, string source, int width, int height, string colorTop, string colorBottom, string barInk)

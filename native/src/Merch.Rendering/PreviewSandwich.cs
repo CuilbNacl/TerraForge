@@ -11,6 +11,13 @@ public sealed record PreviewSandwich(RgbaBuffer Underlay, RgbaBuffer Overlay,
     public RgbaBuffer? LinkedBackgroundClip { get; init; }
 }
 
+public sealed record BackPreviewSandwich(
+    RgbaBuffer Underlay,
+    RgbaBuffer Overlay,
+    RgbaBuffer? BackClipMask,
+    float BackOpacity = 1f,
+    bool UseLuminosity = false);
+
 /// <summary>Placement and offsets in the original document coordinate system.</summary>
 public sealed record PreviewPortraitPlacement(string TemplateId, int Width, int Height,
     SKRect? PortraitBox = null, bool Cover = false, bool Bottom = false,

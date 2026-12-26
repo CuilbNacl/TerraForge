@@ -30,11 +30,24 @@ public sealed record PsdDocument(
     double? VerticalPpi,
     IReadOnlyList<PsdDecodedLayer> Layers);
 
+public enum PsdSplitRecognition
+{
+    Empty,
+    TerraForgePrintPsd,
+    TwoLayerCutout,
+    PixelMask,
+    NamedSubject,
+    Heuristic,
+    ExplicitSelection
+}
+
 public sealed record E2SplitResult(
     RgbaBuffer? Portrait,
     RgbaBuffer? Background,
     string? PortraitLayerName,
-    int LayerCount);
+    int LayerCount,
+    PsdSplitRecognition Recognition = PsdSplitRecognition.Heuristic,
+    bool IsAmbiguous = false);
 
 /// <summary>
 /// Pure C# layered PSD reader supporting 8-bit and 16-bit RGB,
@@ -240,28 +253,279 @@ public static class PsdReader
         return false;
     }
 
+    private static readonly HashSet<string> KnownNonPortraitPrintLayers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "背面白墨", "背面", "文字层-彩", "文字层-白", "文字层",
+        "WhiteInkBack", "Back", "TextColor", "TextWhite", "TextOverlay", "Text-Color", "Text-White"
+    };
+
+    private static readonly HashSet<string> KnownPortraitLayerNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "人物层", "文字人物层", "正面", "立绘", "人物", "Character", "Portrait", "Subject"
+    };
+
     public static E2SplitResult SplitE2(Stream input)
     {
         var doc = Read(input);
         return SplitE2(doc);
     }
 
-    public static E2SplitResult SplitE2(PsdDocument doc)
+    public static E2SplitResult SplitE2(PsdDocument doc) => SplitE2(doc, explicitPortraitIndex: null, explicitBackgroundIndices: null);
+
+    public static E2SplitResult SplitE2(PsdDocument doc, int? explicitPortraitIndex, IReadOnlyCollection<int>? explicitBackgroundIndices = null)
     {
         var visible = doc.Layers.Where(l => l.Visible && l.Width > 0 && l.Height > 0).ToList();
         if (visible.Count == 0)
-            return new E2SplitResult(null, null, null, doc.Layers.Count);
+            return new E2SplitResult(null, null, null, doc.Layers.Count, PsdSplitRecognition.Empty, IsAmbiguous: false);
 
-        PsdDecodedLayer portraitLayer = visible.LastOrDefault(l => l.HasMask)
-            ?? visible.OrderByDescending(TransparentFraction).First();
+        long retainedBytes = doc.Layers.Sum(l => l.Image.Pixels.LongLength);
+
+        // Explicit user-selected layer indices (used by layer-picker dialog for ambiguous PSDs).
+        if (explicitPortraitIndex is { } idx)
+        {
+            if (idx < 0 || idx >= doc.Layers.Count)
+                throw new ArgumentOutOfRangeException(nameof(explicitPortraitIndex));
+            var chosen = doc.Layers[idx];
+            var portrait = chosen.Width > 0 && chosen.Height > 0
+                ? BlitToCanvas(doc.Width, doc.Height, [chosen], ref retainedBytes)
+                : null;
+            List<PsdDecodedLayer> bgList = explicitBackgroundIndices is not null
+                ? explicitBackgroundIndices
+                    .Where(i => i >= 0 && i < doc.Layers.Count && i != idx && doc.Layers[i].Width > 0 && doc.Layers[i].Height > 0)
+                    .Distinct()
+                    .OrderBy(i => i)
+                    .Select(i => doc.Layers[i])
+                    .ToList()
+                : [];
+            var bg = bgList.Count > 0 ? BlitToCanvas(doc.Width, doc.Height, bgList, ref retainedBytes) : null;
+            return new E2SplitResult(portrait, bg, chosen.Name, doc.Layers.Count, PsdSplitRecognition.ExplicitSelection, IsAmbiguous: false);
+        }
+
+        // 1. Recognize TerraForge's own printed PSD structure (4/5/6 layers: Back/WhiteInkBack [often hidden] + Character + TextColor/TextWhite/TextOverlay).
+        // Never merge Back, WhiteInkBack, or Text* layers into the front background, and if the print character layer is hidden,
+        // flag as ambiguous instead of falling through and selecting a text layer!
+        if (IsTerraForgePrintPsdStructure(doc.Layers))
+        {
+            var visibleChar = visible.LastOrDefault(l =>
+            {
+                string n = l.Name.Trim();
+                return n is "人物层" or "文字人物层" or "正面";
+            });
+            if (visibleChar is not null)
+            {
+                var printBg = visible.FirstOrDefault(l => string.Equals(l.Name.Trim(), "背景层", StringComparison.OrdinalIgnoreCase));
+                var portraitCanvas = BlitToCanvas(doc.Width, doc.Height, [visibleChar], ref retainedBytes);
+                var bgCanvas = printBg is not null ? BlitToCanvas(doc.Width, doc.Height, [printBg], ref retainedBytes) : null;
+                return new E2SplitResult(portraitCanvas, bgCanvas, visibleChar.Name, doc.Layers.Count,
+                    PsdSplitRecognition.TerraForgePrintPsd, IsAmbiguous: false);
+            }
+            // Known printed PSD where the character layer was explicitly hidden: never mis-select TextWhite/TextColor!
+            var hiddenChar = doc.Layers.LastOrDefault(l =>
+            {
+                string n = l.Name.Trim();
+                return l.Width > 0 && l.Height > 0 && n is "人物层" or "文字人物层" or "正面";
+            });
+            var fallbackPortrait = hiddenChar is not null ? BlitToCanvas(doc.Width, doc.Height, [hiddenChar], ref retainedBytes) : null;
+            return new E2SplitResult(fallbackPortrait, null, hiddenChar?.Name, doc.Layers.Count,
+                PsdSplitRecognition.TerraForgePrintPsd, IsAmbiguous: true);
+        }
+
+        // 2. Recognize Cutout Studio 2-layer PSD ("Name Copy"/"Name 拷贝" [often hidden via LayerRole.Back] + visible "Name").
+        if (doc.Layers.Count == 2
+            && doc.Layers[0].Width > 0 && doc.Layers[0].Height > 0
+            && doc.Layers[1].Width > 0 && doc.Layers[1].Height > 0
+            && IsCopyNamePair(doc.Layers[0].Name, doc.Layers[1].Name))
+        {
+            var bottom = doc.Layers[0];
+            var top = doc.Layers[1];
+            var portraitCanvas = BlitToCanvas(doc.Width, doc.Height, [top], ref retainedBytes);
+            var bgCanvas = BlitToCanvas(doc.Width, doc.Height, [bottom], ref retainedBytes);
+            return new E2SplitResult(portraitCanvas, bgCanvas, top.Name, doc.Layers.Count,
+                PsdSplitRecognition.TwoLayerCutout, IsAmbiguous: false);
+        }
+
+        // Filter out known non-portrait print/text/back layers BEFORE applying 2-layer or general heuristics!
+        var candidates = visible.Where(l => !IsNonPortraitPrintLayer(l.Name)).ToList();
+        if (candidates.Count == 0)
+        {
+            // All visible layers are known non-portrait print/text layers -> flag ambiguous with NO suggested portrait
+            // so the layer picker never defaults to a text/back layer!
+            var pick = visible[^1];
+            var portraitCanvas = BlitToCanvas(doc.Width, doc.Height, [pick], ref retainedBytes);
+            return new E2SplitResult(portraitCanvas, null, null, doc.Layers.Count,
+                PsdSplitRecognition.Heuristic, IsAmbiguous: true);
+        }
+
+        var maskedCandidates = candidates.Where(l => l.HasMask).ToList();
+
+        if (candidates.Count == 2 && visible.Count == 2 && maskedCandidates.Count <= 1)
+        {
+            var bottom = candidates[0];
+            var top = candidates[1];
+            bool isCopyPair = IsCopyNamePair(bottom.Name, top.Name);
+            PsdDecodedLayer twoPortrait = maskedCandidates.Count == 1 ? maskedCandidates[0]
+                : isCopyPair ? top
+                : TransparentFraction(top) >= TransparentFraction(bottom) ? top : bottom;
+            var twoBg = ReferenceEquals(twoPortrait, top) ? bottom : top;
+            var portraitCanvas = BlitToCanvas(doc.Width, doc.Height, [twoPortrait], ref retainedBytes);
+            var bgCanvas = BlitToCanvas(doc.Width, doc.Height, [twoBg], ref retainedBytes);
+            return new E2SplitResult(portraitCanvas, bgCanvas, twoPortrait.Name, doc.Layers.Count,
+                maskedCandidates.Count == 1 ? PsdSplitRecognition.PixelMask : PsdSplitRecognition.TwoLayerCutout,
+                IsAmbiguous: false);
+        }
+
+        PsdDecodedLayer portraitLayer;
+        PsdSplitRecognition recognition;
+        bool ambiguous = false;
+
+        if (maskedCandidates.Count == 1)
+        {
+            portraitLayer = maskedCandidates[0];
+            recognition = PsdSplitRecognition.PixelMask;
+        }
+        else if (maskedCandidates.Count > 1)
+        {
+            // Multiple competing masked layers in an unknown PSD -> pick best candidate AND flag ambiguous for layer picker!
+            portraitLayer = maskedCandidates.LastOrDefault(l => IsKnownPortraitLayerName(l.Name)) ?? maskedCandidates[^1];
+            recognition = PsdSplitRecognition.PixelMask;
+            ambiguous = true;
+        }
+        else if (candidates.LastOrDefault(l => IsKnownPortraitLayerName(l.Name)) is { } named)
+        {
+            portraitLayer = named;
+            recognition = PsdSplitRecognition.NamedSubject;
+        }
+        else
+        {
+            // Avoid picking ultra-sparse thin-line overlays (< 0.5% non-transparent pixels) over real subjects.
+            var substantive = candidates.Where(l => OpaqueFraction(l) >= 0.005).ToList();
+            var pool = substantive.Count > 0 ? substantive : candidates;
+            portraitLayer = pool.OrderByDescending(TransparentFraction).First();
+            recognition = PsdSplitRecognition.Heuristic;
+            ambiguous = candidates.Count >= 3;
+        }
 
         // Per Adobe PSD binary spec, layers are stored bottom-to-top, so BlitToCanvas paints
         // lower indices first and higher indices on top.
-        long retainedBytes = doc.Layers.Sum(l => l.Image.Pixels.LongLength);
-        var portraitCanvas = BlitToCanvas(doc.Width, doc.Height, [portraitLayer], ref retainedBytes);
-        var bgLayers = visible.Where(l => !ReferenceEquals(l, portraitLayer)).ToList();
-        var backgroundCanvas = bgLayers.Count > 0 ? BlitToCanvas(doc.Width, doc.Height, bgLayers, ref retainedBytes) : null;
-        return new E2SplitResult(portraitCanvas, backgroundCanvas, portraitLayer.Name, doc.Layers.Count);
+        var portraitOut = BlitToCanvas(doc.Width, doc.Height, [portraitLayer], ref retainedBytes);
+        var bgLayers = visible.Where(l => !ReferenceEquals(l, portraitLayer) && !IsNonPortraitPrintLayer(l.Name)).ToList();
+        var backgroundOut = bgLayers.Count > 0 ? BlitToCanvas(doc.Width, doc.Height, bgLayers, ref retainedBytes) : null;
+        return new E2SplitResult(portraitOut, backgroundOut, portraitLayer.Name, doc.Layers.Count, recognition, ambiguous);
+    }
+
+    private static bool IsTerraForgePrintPsdStructure(IReadOnlyList<PsdDecodedLayer> allLayers)
+    {
+        bool hasBack = allLayers.Any(l => string.Equals(l.Name.Trim(), "背面", StringComparison.OrdinalIgnoreCase));
+        bool hasPrintMeta = allLayers.Any(l =>
+        {
+            string n = l.Name.Trim();
+            return n is "文字层-彩" or "文字层-白" or "文字层" or "背面白墨" or "背景层";
+        });
+        bool hasSubjectSlot = allLayers.Any(l =>
+        {
+            string n = l.Name.Trim();
+            return n is "人物层" or "文字人物层" or "正面";
+        });
+        return hasBack && hasPrintMeta && hasSubjectSlot;
+    }
+
+    /// <summary>
+    /// Computes safe default selections for the ambiguous-PSD layer picker dialog.
+    /// Never falls back to known print text/back layers when a print PSD is detected or when non-print layers exist,
+    /// and never pre-checks print text/back layers as background.
+    /// </summary>
+    public static (int DefaultPortraitIndex, HashSet<int> DefaultBackgroundIndices) ComputePickerDefaults(
+        PsdDocument doc, string? suggestedSubject, PsdSplitRecognition recognition)
+    {
+        var bgSet = new HashSet<int>();
+        int defaultPortrait = -1;
+
+        if (!string.IsNullOrEmpty(suggestedSubject) && !IsNonPortraitPrintLayer(suggestedSubject))
+        {
+            // Prefer visible match first; if the suggested subject (e.g. hidden "人物层") is hidden,
+            // STILL select that suggested portrait instead of falling back to a text layer!
+            for (int i = doc.Layers.Count - 1; i >= 0; i--)
+            {
+                var l = doc.Layers[i];
+                if (l.Width > 0 && l.Height > 0 && l.Visible && string.Equals(l.Name, suggestedSubject, StringComparison.Ordinal))
+                {
+                    defaultPortrait = i;
+                    break;
+                }
+            }
+            if (defaultPortrait < 0)
+            {
+                for (int i = doc.Layers.Count - 1; i >= 0; i--)
+                {
+                    var l = doc.Layers[i];
+                    if (l.Width > 0 && l.Height > 0 && string.Equals(l.Name, suggestedSubject, StringComparison.Ordinal))
+                    {
+                        defaultPortrait = i;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (recognition == PsdSplitRecognition.TerraForgePrintPsd)
+        {
+            // In a recognized print PSD, NEVER fall back to Text*/Back* layers and NEVER pre-check them as background!
+            if (defaultPortrait >= 0 && IsNonPortraitPrintLayer(doc.Layers[defaultPortrait].Name))
+                defaultPortrait = -1;
+            return (defaultPortrait, bgSet);
+        }
+
+        if (defaultPortrait < 0)
+        {
+            for (int i = doc.Layers.Count - 1; i >= 0; i--)
+            {
+                var l = doc.Layers[i];
+                if (l.Width > 0 && l.Height > 0 && l.Visible && !IsNonPortraitPrintLayer(l.Name))
+                {
+                    defaultPortrait = i;
+                    break;
+                }
+            }
+        }
+
+        for (int i = doc.Layers.Count - 1; i >= 0; i--)
+        {
+            var l = doc.Layers[i];
+            if (i != defaultPortrait && l.Width > 0 && l.Height > 0 && l.Visible && !IsNonPortraitPrintLayer(l.Name))
+                bgSet.Add(i);
+        }
+        return (defaultPortrait, bgSet);
+    }
+
+    private static bool IsNonPortraitPrintLayer(string name)
+    {
+        string trimmed = name.Trim();
+        return KnownNonPortraitPrintLayers.Contains(trimmed);
+    }
+
+    private static bool IsKnownPortraitLayerName(string name)
+    {
+        string trimmed = name.Trim();
+        return KnownPortraitLayerNames.Contains(trimmed);
+    }
+
+    private static bool IsCopyNamePair(string bottomName, string topName)
+    {
+        string b = bottomName.Trim();
+        string t = topName.Trim();
+        if (t.Length == 0) return false;
+        return string.Equals(b, t + " 拷贝", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(b, t + " Copy", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static double OpaqueFraction(PsdDecodedLayer layer)
+    {
+        var p = layer.Image.Pixels;
+        int total = Math.Max(1, p.Length / 4);
+        int opaque = 0;
+        for (int i = 3; i < p.Length; i += 4)
+            if (p[i] >= 16) opaque++;
+        return (double)opaque / total;
     }
 
     private static double TransparentFraction(PsdDecodedLayer layer)

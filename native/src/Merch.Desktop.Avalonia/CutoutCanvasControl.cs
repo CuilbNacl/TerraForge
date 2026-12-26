@@ -77,31 +77,61 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
     public bool HasGuides => _guides.Count > 0;
     public int ActiveShape => _active;
     public SKBitmap? Source => _mips.Count > 0 ? _mips[0] : null;
+    public int NaturalWidth { get; private set; }
+    public int NaturalHeight { get; private set; }
     public SKRect SourceRect => placement(Transform);
     public bool HasMask => Shapes.Any(s => s.Closed && s.Points.Count >= 3) || BaseMode != 0 || Invert;
     public PortraitMask Mask => new(Shapes.ToArray(), BaseMode == 1, Invert, Feather, BaseMode == 2);
     public bool CanClose => _draft.Count >= 3;
     public bool HasDraft => _draft.Count > 0;
 
+    public static List<SKBitmap> BuildMipPyramid(SKBitmap source, CancellationToken ct = default)
+    {
+        var mips = new List<SKBitmap>();
+        try
+        {
+            source.SetImmutable();
+            mips.Add(source);
+            var current = source;
+            while (Math.Max(current.Width, current.Height) > 1200)
+            {
+                ct.ThrowIfCancellationRequested();
+                var next = new SKBitmap(Math.Max(1, current.Width / 2), Math.Max(1, current.Height / 2));
+                using (var canvas = new SKCanvas(next))
+                {
+                    CutoutRaster.DrawSource(canvas, current, SKRect.Create(next.Width, next.Height), 0, false, false);
+                    canvas.Flush();
+                }
+                next.SetImmutable();
+                mips.Add(next);
+                current = next;
+            }
+            return mips;
+        }
+        catch
+        {
+            // Dispose only newly created mip levels (index >= 1); caller owns source if index 0 failed.
+            for (int i = 1; i < mips.Count; i++) mips[i].Dispose();
+            throw;
+        }
+    }
+
     public void SetSource(SKBitmap source, CutoutTransform transform, PortraitMask? mask, int baseMode)
+    {
+        var mips = BuildMipPyramid(source);
+        SetSourceWithMips(mips, source.Width, source.Height, transform, mask, baseMode);
+    }
+
+    public void SetSourceWithMips(IReadOnlyList<SKBitmap> mips, int naturalWidth, int naturalHeight,
+        CutoutTransform transform, PortraitMask? mask, int baseMode)
     {
         EndInput();
         _transformBackup = null;
         foreach (var mip in _mips) mip.Dispose();
         _mips.Clear();
-        source.SetImmutable();
-        _mips.Add(source);
-        var current = source;
-        while (Math.Max(current.Width, current.Height) > 1200)
-        {
-            var next = new SKBitmap(Math.Max(1, current.Width / 2), Math.Max(1, current.Height / 2));
-            using var canvas = new SKCanvas(next);
-            CutoutRaster.DrawSource(canvas, current, SKRect.Create(next.Width, next.Height), 0, false, false);
-            canvas.Flush();
-            next.SetImmutable();
-            _mips.Add(next);
-            current = next;
-        }
+        _mips.AddRange(mips);
+        NaturalWidth = naturalWidth > 0 ? naturalWidth : (Source?.Width ?? 0);
+        NaturalHeight = naturalHeight > 0 ? naturalHeight : (Source?.Height ?? 0);
         _undo.Clear();
         _redo.Clear();
         _draft.Clear();

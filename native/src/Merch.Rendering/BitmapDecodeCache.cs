@@ -34,18 +34,41 @@ public sealed class BitmapDecodeCache : IDisposable
         private readonly SKBitmap? _standalone;
         private int _disposed;
 
-        internal Lease(BitmapDecodeCache owner, Entry entry)
+        internal Lease(BitmapDecodeCache owner, Entry entry, string? sourceStampToken = null)
         {
             _owner = owner;
             _entry = entry;
             _standalone = null;
+            SourceStampToken = sourceStampToken;
         }
 
-        internal Lease(SKBitmap standalone)
+        internal Lease(SKBitmap standalone, string? sourceStampToken = null)
         {
             _owner = null;
             _entry = null;
             _standalone = standalone;
+            SourceStampToken = sourceStampToken;
+        }
+
+        /// <summary>
+        /// Exact <see cref="PortraitFileStamp.CacheToken"/> computed on the same <see cref="FileShare.Read"/>
+        /// handle that produced <see cref="Bitmap"/> (null for in-memory assets).
+        /// </summary>
+        public string? SourceStampToken { get; }
+
+        internal Lease WithSourceStamp(string? sourceStampToken)
+        {
+            if (SourceStampToken == sourceStampToken) return this;
+            if (_entry is not null)
+            {
+                // Transfer ownership of the existing ref-count to the wrapped lease without double-releasing
+                if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                    throw new ObjectDisposedException(nameof(Lease));
+                return new Lease(_owner!, _entry, sourceStampToken);
+            }
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                throw new ObjectDisposedException(nameof(Lease));
+            return new Lease(_standalone!, sourceStampToken);
         }
 
         public SKBitmap Bitmap => Volatile.Read(ref _disposed) != 0
@@ -70,19 +93,21 @@ public sealed class BitmapDecodeCache : IDisposable
     }
 
     private readonly object _gate = new();
+    private readonly SemaphoreSlim _decodeConcurrency = new(2, 2);
     private readonly Dictionary<string, Entry> _map = new(StringComparer.Ordinal);
     private readonly Dictionary<string, InflightLock> _inflightLocks = new(StringComparer.Ordinal);
     private readonly LinkedList<string> _lru = new();
     private long _totalBytes;
     private bool _disposed;
 
-    public Lease Decode(ReadOnlyMemory<byte> encoded, string errorMessage = "The image could not be decoded.",
+    public Lease Decode(ImmutableMediaBytes asset, string errorMessage = "The image could not be decoded.",
         string? cacheKey = null, int maxEdge = 0)
     {
         int effectiveCap = maxEdge > 0 ? maxEdge : 0;
-        string key = !string.IsNullOrEmpty(cacheKey)
-            ? $"{cacheKey}:e{effectiveCap}"
-            : $"{encoded.Length}:{Convert.ToHexString(SHA256.HashData(encoded.Span))}:e{effectiveCap}";
+        string baseKey = !string.IsNullOrEmpty(cacheKey)
+            ? cacheKey
+            : $"mb:{asset.AssetId}";
+        string key = $"{baseKey}:e{effectiveCap}";
 
         if (TryGetCached(key, out var cached))
             return cached;
@@ -95,8 +120,56 @@ public sealed class BitmapDecodeCache : IDisposable
                 if (TryGetCached(key, out cached))
                     return cached;
 
-                var bitmap = DecodeStreamBounded(new MemoryStream(encoded.ToArray(), writable: false), effectiveCap, errorMessage);
-                return StoreAndLease(key, bitmap);
+                _decodeConcurrency.Wait();
+                try
+                {
+                    using var stream = asset.OpenReadStream();
+                    var bitmap = DecodeStreamBounded(stream, effectiveCap, errorMessage);
+                    return StoreAndLease(key, bitmap);
+                }
+                finally
+                {
+                    _decodeConcurrency.Release();
+                }
+            }
+        }
+        finally
+        {
+            ReleaseInflightLock(key, keyLock);
+        }
+    }
+
+    public Lease Decode(ReadOnlyMemory<byte> encoded, string errorMessage = "The image could not be decoded.",
+        string? cacheKey = null, int maxEdge = 0)
+    {
+        int effectiveCap = maxEdge > 0 ? maxEdge : 0;
+        string baseKey = !string.IsNullOrEmpty(cacheKey)
+            ? cacheKey
+            : $"{encoded.Length}:{Convert.ToHexString(SHA256.HashData(encoded.Span))}";
+        string key = $"{baseKey}:e{effectiveCap}";
+
+        if (TryGetCached(key, out var cached))
+            return cached;
+
+        var keyLock = AcquireInflightLock(key);
+        try
+        {
+            lock (keyLock.Gate)
+            {
+                if (TryGetCached(key, out cached))
+                    return cached;
+
+                _decodeConcurrency.Wait();
+                try
+                {
+                    using var stream = new MemoryStream(encoded.ToArray(), writable: false);
+                    var bitmap = DecodeStreamBounded(stream, effectiveCap, errorMessage);
+                    return StoreAndLease(key, bitmap);
+                }
+                finally
+                {
+                    _decodeConcurrency.Release();
+                }
             }
         }
         finally
@@ -108,27 +181,59 @@ public sealed class BitmapDecodeCache : IDisposable
     public Lease DecodeFile(string path, string cacheKey, int maxEdge = 0, string errorMessage = "The image could not be decoded.")
     {
         int effectiveCap = maxEdge > 0 ? maxEdge : 0;
-        string key = $"{cacheKey}:e{effectiveCap}";
-
-        if (TryGetCached(key, out var cached))
-            return cached;
-
-        var keyLock = AcquireInflightLock(key);
-        try
+        bool requireFullHash = effectiveCap == 0;
+        var (fs, stamp) = PortraitSourceValidator.OpenAndStampReadableFile(path, requireFullContentHash: requireFullHash);
+        using (fs)
         {
-            lock (keyLock.Gate)
+            string key = $"{cacheKey}:{stamp.CacheToken}:e{effectiveCap}";
+
+            if (TryGetCached(key, out var cached))
+                return cached.WithSourceStamp(stamp.CacheToken);
+
+            var keyLock = AcquireInflightLock(key);
+            try
             {
-                if (TryGetCached(key, out cached))
-                    return cached;
+                lock (keyLock.Gate)
+                {
+                    if (TryGetCached(key, out cached))
+                        return cached.WithSourceStamp(stamp.CacheToken);
 
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65536);
-                var bitmap = DecodeStreamBounded(fs, effectiveCap, errorMessage);
-                return StoreAndLease(key, bitmap);
+                    _decodeConcurrency.Wait();
+                    try
+                    {
+                        fs.Position = 0;
+                        var bitmap = DecodeStreamBounded(fs, effectiveCap, errorMessage);
+                        return StoreAndLease(key, bitmap).WithSourceStamp(stamp.CacheToken);
+                    }
+                    catch (PortraitSourceException)
+                    {
+                        throw;
+                    }
+                    catch (InvalidDataException ex)
+                    {
+                        throw new PortraitSourceException(path, PortraitSourceFailureReason.Corrupted,
+                            $"Portrait source file is corrupted or unsupported: {Path.GetFileName(path)}", ex);
+                    }
+                    catch (UnauthorizedAccessException ex)
+                    {
+                        throw new PortraitSourceException(path, PortraitSourceFailureReason.Unreadable,
+                            $"Portrait source file cannot be read: {Path.GetFileName(path)}", ex);
+                    }
+                    catch (IOException ex)
+                    {
+                        throw new PortraitSourceException(path, PortraitSourceFailureReason.Unreadable,
+                            $"Portrait source file cannot be read: {ex.Message}", ex);
+                    }
+                    finally
+                    {
+                        _decodeConcurrency.Release();
+                    }
+                }
             }
-        }
-        finally
-        {
-            ReleaseInflightLock(key, keyLock);
+            finally
+            {
+                ReleaseInflightLock(key, keyLock);
+            }
         }
     }
 
@@ -136,70 +241,180 @@ public sealed class BitmapDecodeCache : IDisposable
     /// Decodes a portrait straight into an RGBA8888 unpremultiplied buffer capped at maxEdge,
     /// optionally applying Alpha Levels LUT (for instant GPU drag proxy in the UI).
     /// </summary>
-    public Lease DecodeWithLevels(ReadOnlyMemory<byte> encoded, string? filePath, string? baseCacheKey, int maxEdge,
+    public Lease DecodeWithLevels(ImmutableMediaBytes asset, string? filePath, string? baseCacheKey, int maxEdge,
         bool applyLevels, int alphaBlack, int alphaWhite, float alphaGamma, string errorMessage = "The image could not be decoded.")
     {
-        bool useFile = !string.IsNullOrWhiteSpace(filePath) && File.Exists(filePath);
+        bool useFile = asset.IsEmpty && !string.IsNullOrWhiteSpace(filePath);
         if (!applyLevels)
         {
             return useFile
                 ? DecodeFile(filePath!, baseCacheKey ?? $"pf:{filePath}", maxEdge, errorMessage)
-                : Decode(encoded, errorMessage, baseCacheKey, maxEdge);
+                : Decode(asset, errorMessage, baseCacheKey, maxEdge);
         }
 
-        string effectiveBase = !string.IsNullOrEmpty(baseCacheKey)
-            ? baseCacheKey
-            : (useFile ? $"pf:{filePath}" : $"{encoded.Length}:{Convert.ToHexString(SHA256.HashData(encoded.Span))}");
         int cap = maxEdge > 0 ? maxEdge : 0;
         int b = Math.Clamp(alphaBlack, 0, 254);
         int w = Math.Clamp(alphaWhite, b + 1, 255);
         float safeGamma = float.IsFinite(alphaGamma) ? Math.Clamp(alphaGamma, 0.05f, 5f) : 1f;
         int gMilli = (int)Math.Round(safeGamma * 1000f);
         float qGamma = gMilli / 1000f;
-        string lvKey = $"{effectiveBase}:e{cap}:lv{b}_{w}_{gMilli}";
 
-        if (TryGetCached(lvKey, out var cached))
-            return cached;
+        if (useFile)
+        {
+            var (fs, stamp) = PortraitSourceValidator.OpenAndStampReadableFile(filePath!, requireFullContentHash: cap == 0);
+            using (fs)
+            {
+                string rawBase = string.IsNullOrEmpty(baseCacheKey) ? $"pf:{filePath}" : baseCacheKey;
+                string rawKey = $"{rawBase}:{stamp.CacheToken}:e{cap}";
+                string lvKey = $"{rawBase}:{stamp.CacheToken}:e{cap}:lv{b}_{w}_{gMilli}";
 
-        var keyLock = AcquireInflightLock(lvKey);
+                if (TryGetCached(lvKey, out var cached))
+                    return cached.WithSourceStamp(stamp.CacheToken);
+
+                var keyLock = AcquireInflightLock(lvKey);
+                try
+                {
+                    lock (keyLock.Gate)
+                    {
+                        if (TryGetCached(lvKey, out cached))
+                            return cached.WithSourceStamp(stamp.CacheToken);
+
+                        using var rawLease = TryGetCached(rawKey, out var rawHit)
+                            ? rawHit
+                            : DecodeOpenFileHandleAndCache(filePath!, fs, rawKey, cap, errorMessage);
+                        var copy = rawLease.Bitmap.Copy();
+                        ApplyAlphaLevelsLut(copy, b, w, qGamma);
+                        return StoreAndLease(lvKey, copy).WithSourceStamp(stamp.CacheToken);
+                    }
+                }
+                finally
+                {
+                    ReleaseInflightLock(lvKey, keyLock);
+                }
+            }
+        }
+
+        string effectiveBase = !string.IsNullOrEmpty(baseCacheKey)
+            ? baseCacheKey
+            : $"mb:{asset.AssetId}";
+        string memLvKey = $"{effectiveBase}:e{cap}:lv{b}_{w}_{gMilli}";
+
+        if (TryGetCached(memLvKey, out var memCached))
+            return memCached;
+
+        var memLock = AcquireInflightLock(memLvKey);
         try
         {
-            lock (keyLock.Gate)
+            lock (memLock.Gate)
             {
-                if (TryGetCached(lvKey, out cached))
-                    return cached;
+                if (TryGetCached(memLvKey, out memCached))
+                    return memCached;
 
-                using var rawLease = useFile
-                    ? DecodeFile(filePath!, effectiveBase, cap, errorMessage)
-                    : Decode(encoded, errorMessage, effectiveBase, cap);
+                using var rawLease = Decode(asset, errorMessage, effectiveBase, cap);
                 var copy = rawLease.Bitmap.Copy();
                 ApplyAlphaLevelsLut(copy, b, w, qGamma);
-                return StoreAndLease(lvKey, copy);
+                return StoreAndLease(memLvKey, copy);
             }
         }
         finally
         {
-            ReleaseInflightLock(lvKey, keyLock);
+            ReleaseInflightLock(memLvKey, memLock);
+        }
+    }
+
+    private Lease DecodeOpenFileHandleAndCache(string path, FileStream fs, string key, int effectiveCap, string errorMessage)
+    {
+        var rawLock = AcquireInflightLock(key);
+        try
+        {
+            lock (rawLock.Gate)
+            {
+                if (TryGetCached(key, out var hit))
+                    return hit;
+
+                _decodeConcurrency.Wait();
+                try
+                {
+                    fs.Position = 0;
+                    var bitmap = DecodeStreamBounded(fs, effectiveCap, errorMessage);
+                    return StoreAndLease(key, bitmap);
+                }
+                catch (PortraitSourceException)
+                {
+                    throw;
+                }
+                catch (InvalidDataException ex)
+                {
+                    throw new PortraitSourceException(path, PortraitSourceFailureReason.Corrupted,
+                        $"Portrait source file is corrupted or unsupported: {Path.GetFileName(path)}", ex);
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    throw new PortraitSourceException(path, PortraitSourceFailureReason.Unreadable,
+                        $"Portrait source file cannot be read: {Path.GetFileName(path)}", ex);
+                }
+                catch (IOException ex)
+                {
+                    throw new PortraitSourceException(path, PortraitSourceFailureReason.Unreadable,
+                        $"Portrait source file cannot be read: {ex.Message}", ex);
+                }
+                finally
+                {
+                    _decodeConcurrency.Release();
+                }
+            }
+        }
+        finally
+        {
+            ReleaseInflightLock(key, rawLock);
+        }
+    }
+
+    public Lease DecodeWithLevels(ReadOnlyMemory<byte> encoded, string? filePath, string? baseCacheKey, int maxEdge,
+        bool applyLevels, int alphaBlack, int alphaWhite, float alphaGamma, string errorMessage = "The image could not be decoded.")
+    {
+        if (encoded.IsEmpty)
+            return DecodeWithLevels(ImmutableMediaBytes.Empty, filePath, baseCacheKey, maxEdge, applyLevels, alphaBlack, alphaWhite, alphaGamma, errorMessage);
+        return DecodeWithLevels(ImmutableMediaBytes.FromCopy(encoded.Span), filePath, baseCacheKey, maxEdge, applyLevels, alphaBlack, alphaWhite, alphaGamma, errorMessage);
+    }
+
+    public static RgbaBuffer BuildProxyRgba(string? filePath, ImmutableMediaBytes asset, int maxEdge,
+        bool applyLevels = false, int alphaBlack = 175, int alphaWhite = 241, float alphaGamma = 1f)
+    {
+        bool useFile = asset.IsEmpty && !string.IsNullOrWhiteSpace(filePath);
+        try
+        {
+            using Stream stream = useFile
+                ? PortraitSourceValidator.OpenAndStampReadableFile(filePath!, requireFullContentHash: maxEdge <= 0).Stream
+                : asset.OpenReadStream();
+            using var bmp = DecodeStreamBounded(stream, maxEdge, "The portrait proxy could not be decoded.");
+            if (applyLevels)
+                ApplyAlphaLevelsLut(bmp, alphaBlack, alphaWhite, alphaGamma);
+
+            int w = bmp.Width, h = bmp.Height;
+            var pixels = new byte[w * h * 4];
+            var span = bmp.GetPixelSpan();
+            int rowBytes = bmp.RowBytes;
+            for (int y = 0; y < h; y++)
+                span.Slice(y * rowBytes, w * 4).CopyTo(pixels.AsSpan(y * w * 4, w * 4));
+            return new RgbaBuffer(w, h, pixels);
+        }
+        catch (PortraitSourceException)
+        {
+            throw;
+        }
+        catch (InvalidDataException ex) when (useFile)
+        {
+            throw new PortraitSourceException(filePath!, PortraitSourceFailureReason.Corrupted,
+                $"Portrait source file is corrupted or unsupported: {Path.GetFileName(filePath!)}", ex);
         }
     }
 
     public static RgbaBuffer BuildProxyRgba(string? filePath, ReadOnlyMemory<byte> bytes, int maxEdge,
         bool applyLevels = false, int alphaBlack = 175, int alphaWhite = 241, float alphaGamma = 1f)
     {
-        using Stream stream = !string.IsNullOrWhiteSpace(filePath) && File.Exists(filePath)
-            ? new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65536)
-            : new MemoryStream(bytes.ToArray(), writable: false);
-        using var bmp = DecodeStreamBounded(stream, maxEdge, "The portrait proxy could not be decoded.");
-        if (applyLevels)
-            ApplyAlphaLevelsLut(bmp, alphaBlack, alphaWhite, alphaGamma);
-
-        int w = bmp.Width, h = bmp.Height;
-        var pixels = new byte[w * h * 4];
-        var span = bmp.GetPixelSpan();
-        int rowBytes = bmp.RowBytes;
-        for (int y = 0; y < h; y++)
-            span.Slice(y * rowBytes, w * 4).CopyTo(pixels.AsSpan(y * w * 4, w * 4));
-        return new RgbaBuffer(w, h, pixels);
+        return BuildProxyRgba(filePath, bytes.IsEmpty ? ImmutableMediaBytes.Empty : ImmutableMediaBytes.FromCopy(bytes.Span),
+            maxEdge, applyLevels, alphaBlack, alphaWhite, alphaGamma);
     }
 
     public static void ApplyAlphaLevelsLut(SKBitmap bitmap, int alphaBlack, int alphaWhite, float alphaGamma)
@@ -226,6 +441,55 @@ public sealed class BitmapDecodeCache : IDisposable
             }
         }
         bitmap.NotifyPixelsChanged();
+    }
+
+    public static (SKBitmap Bitmap, int NaturalWidth, int NaturalHeight) DecodeStreamBoundedWithDimensions(
+        Stream stream, int maxEdge, string errorMessage = "The image could not be decoded.")
+    {
+        if (!stream.CanSeek)
+            throw new InvalidOperationException("Stream must be seekable to probe image dimensions and decode.");
+
+        long startPos = stream.Position;
+        int natW, natH;
+        // SKCodec.Create(Stream) takes ownership of its internal SKManagedStream and disposes the
+        // wrapped Stream when the codec is disposed. Wrap in NonClosingStream so probing natural
+        // dimensions never closes the caller's underlying FileStream before bounded decoding runs.
+        using (var probeStream = new NonClosingStream(stream))
+        using (var codec = SKCodec.Create(probeStream) ?? throw new InvalidDataException(errorMessage))
+        {
+            natW = codec.Info.Width;
+            natH = codec.Info.Height;
+            if (natW <= 0 || natH <= 0)
+                throw new InvalidDataException(errorMessage);
+        }
+
+        stream.Position = startPos;
+        using var decodeStream = new NonClosingStream(stream);
+        var bitmap = DecodeStreamBounded(decodeStream, maxEdge, errorMessage);
+        return (bitmap, natW, natH);
+    }
+
+    public static (SKBitmap Bitmap, int NaturalWidth, int NaturalHeight, PortraitFileStamp Stamp) DecodeFileBoundedWithDimensions(
+        string filePath, int maxEdge, bool requireFullContentHash = false, string errorMessage = "The image could not be decoded.")
+    {
+        var (fs, stamp) = PortraitSourceValidator.OpenAndStampReadableFile(filePath, requireFullContentHash);
+        using (fs)
+        {
+            try
+            {
+                var (bitmap, natW, natH) = DecodeStreamBoundedWithDimensions(fs, maxEdge, errorMessage);
+                return (bitmap, natW, natH, stamp);
+            }
+            catch (PortraitSourceException)
+            {
+                throw;
+            }
+            catch (InvalidDataException ex)
+            {
+                throw new PortraitSourceException(filePath, PortraitSourceFailureReason.Corrupted,
+                    $"Portrait source file is corrupted or unsupported: {Path.GetFileName(filePath)}", ex);
+            }
+        }
     }
 
     public static SKBitmap DecodeStreamBounded(Stream stream, int maxEdge, string errorMessage = "The image could not be decoded.")
@@ -563,6 +827,36 @@ public sealed class BitmapDecodeCache : IDisposable
             _inflightLocks.Clear();
             _lru.Clear();
             _totalBytes = 0;
+        }
+        _decodeConcurrency.Dispose();
+    }
+
+    /// <summary>
+    /// Thin pass-through stream wrapper that intentionally ignores Dispose/Close so SkiaSharp's
+    /// SKCodec.Create(Stream) (which disposes its SKManagedStream) cannot close a caller-owned
+    /// FileStream while the same open handle is reused for bounded decoding.
+    /// </summary>
+    private sealed class NonClosingStream(Stream inner) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => false;
+        public override long Length => inner.Length;
+        public override long Position
+        {
+            get => inner.Position;
+            set => inner.Position = value;
+        }
+        public override void Flush() => inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override int Read(Span<byte> buffer) => inner.Read(buffer);
+        public override int ReadByte() => inner.ReadByte();
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        protected override void Dispose(bool disposing)
+        {
+            // Intentionally keep inner stream open for the caller.
         }
     }
 }

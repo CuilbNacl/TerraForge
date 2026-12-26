@@ -140,11 +140,17 @@ public sealed record DocumentSnapshot(TemplateId TemplateId)
     public string LogoText { get; init; } = "明日方舟";
     public bool LogoTintImage { get; init; } = true;
     public float LogoRotation { get; init; }
-    private readonly ReadOnlyMemory<byte> _customLogoBytes;
+    private readonly ImmutableMediaBytes _customLogoAsset = ImmutableMediaBytes.Empty;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ImmutableMediaBytes CustomLogoAsset
+    {
+        get => _customLogoAsset;
+        init => _customLogoAsset = value ?? ImmutableMediaBytes.Empty;
+    }
     public ReadOnlyMemory<byte> CustomLogoBytes
     {
-        get => _customLogoBytes;
-        init => _customLogoBytes = value.IsEmpty ? ReadOnlyMemory<byte>.Empty : value.ToArray();
+        get => _customLogoAsset.ToMemoryCopy();
+        init => _customLogoAsset = ImmutableMediaBytes.FromCopy(value.Span);
     }
     public float BackImageScale { get; init; } = 1;
     public float BackImageX { get; init; }
@@ -155,11 +161,17 @@ public sealed record DocumentSnapshot(TemplateId TemplateId)
     public float BackSilhouetteX { get; init; }
     public float BackSilhouetteY { get; init; }
     public float BackSilhouetteOpacity { get; init; } = 1;
-    private readonly ReadOnlyMemory<byte> _portraitBytes;
+    private readonly ImmutableMediaBytes _portraitAsset = ImmutableMediaBytes.Empty;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ImmutableMediaBytes PortraitAsset
+    {
+        get => _portraitAsset;
+        init => _portraitAsset = value ?? ImmutableMediaBytes.Empty;
+    }
     public ReadOnlyMemory<byte> PortraitBytes
     {
-        get => _portraitBytes;
-        init => _portraitBytes = value.IsEmpty ? ReadOnlyMemory<byte>.Empty : value.ToArray();
+        get => _portraitAsset.ToMemoryCopy();
+        init => _portraitAsset = ImmutableMediaBytes.FromCopy(value.Span);
     }
     /// <summary>Optional direct disk path for streaming large portraits (e.g. 20000×20000 PNG) without buffering the whole file.</summary>
     public string? PortraitFilePath { get; init; }
@@ -169,18 +181,30 @@ public sealed record DocumentSnapshot(TemplateId TemplateId)
     /// <summary>Maximum long-edge decode size (0 = export cap 8192; interactive preview typically 2560).</summary>
     public int PortraitMaxDecodeEdge { get; init; }
     /// <summary>True when either in-memory bytes or a disk path is attached for the main portrait.</summary>
-    public bool HasPortrait => !_portraitBytes.IsEmpty || !string.IsNullOrWhiteSpace(PortraitFilePath);
-    private readonly ReadOnlyMemory<byte> _backImageBytes;
+    public bool HasPortrait => !_portraitAsset.IsEmpty || !string.IsNullOrWhiteSpace(PortraitFilePath);
+    private readonly ImmutableMediaBytes _backImageAsset = ImmutableMediaBytes.Empty;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ImmutableMediaBytes BackImageAsset
+    {
+        get => _backImageAsset;
+        init => _backImageAsset = value ?? ImmutableMediaBytes.Empty;
+    }
     public ReadOnlyMemory<byte> BackImageBytes
     {
-        get => _backImageBytes;
-        init => _backImageBytes = value.IsEmpty ? ReadOnlyMemory<byte>.Empty : value.ToArray();
+        get => _backImageAsset.ToMemoryCopy();
+        init => _backImageAsset = ImmutableMediaBytes.FromCopy(value.Span);
     }
-    private readonly ReadOnlyMemory<byte> _backgroundBytes;
+    private readonly ImmutableMediaBytes _backgroundAsset = ImmutableMediaBytes.Empty;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ImmutableMediaBytes BackgroundAsset
+    {
+        get => _backgroundAsset;
+        init => _backgroundAsset = value ?? ImmutableMediaBytes.Empty;
+    }
     public ReadOnlyMemory<byte> BackgroundBytes
     {
-        get => _backgroundBytes;
-        init => _backgroundBytes = value.IsEmpty ? ReadOnlyMemory<byte>.Empty : value.ToArray();
+        get => _backgroundAsset.ToMemoryCopy();
+        init => _backgroundAsset = ImmutableMediaBytes.FromCopy(value.Span);
     }
 }
 
@@ -200,4 +224,5 @@ public sealed record RenderResult(TemplateDefinition Template, IReadOnlyList<Ren
 {
     public RgbaBuffer? BackPreview { get; init; }
     public IReadOnlyList<StageLogoGeometry> StageLogos { get; init; } = [];
+    public string? PortraitSourceStamp { get; init; }
 }

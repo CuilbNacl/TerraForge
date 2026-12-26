@@ -1,10 +1,11 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [ValidateSet("full", "lite", "all")]
     [string]$Edition = "lite",
     [ValidateSet("win-x64", "osx-arm64", "osx-x64", "linux-x64")]
     [string]$Runtime = "win-x64",
-    [switch]$SkipZip
+    [switch]$SkipZip,
+    [switch]$SkipMirror
 )
 
 $ErrorActionPreference = "Stop"
@@ -115,7 +116,7 @@ function Publish-Edition([string]$Ed) {
         # Archive from the clean staging directory into a temp .zip (required by Compress-Archive) before replacing the final ZIP.
         if (-not $SkipZip) {
             New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
-            $ZipName = "明日方舟周边生成器-v2.0-$Label-$Runtime.zip"
+            $ZipName = if ($Runtime -eq "win-x64") { "TerraForge-$MsbuildEd-v$Version-Portable-$Runtime.zip" } else { "明日方舟周边生成器-v2.0-$Label-$Runtime.zip" }
             $ZipPath = Join-Path $ReleaseDir $ZipName
             $TmpZip = Join-Path $ReleaseDir ("__staging-$Ed-$Runtime-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".zip")
             try {
@@ -136,6 +137,8 @@ function Publish-Edition([string]$Ed) {
                 if (Test-Path -LiteralPath $TmpZip) { Remove-Item -LiteralPath $TmpZip -Force }
             }
         }
+
+        if ($SkipMirror) { return }
 
         # Pre-check reparse points on target root and all staged replacement destinations before modifying OutDir.
         Assert-NotReparsePoint $OutDir

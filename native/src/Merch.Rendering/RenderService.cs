@@ -12,31 +12,65 @@ public sealed class RenderService : IDisposable
 
     public RenderResult Render(DocumentSnapshot snapshot, string assetsRoot, AkmtTemplatePackage? externalPackage = null, CustomLibraryStore? library = null)
     {
+        RenderResult result;
         if (externalPackage is not null)
-            return AkmtRenderer.Render(snapshot, externalPackage, assetsRoot, _fonts, _images);
-
-        return RenderBuiltIn(CreateArtwork(snapshot, assetsRoot, library))
-            ?? throw new InvalidOperationException("The built-in renderer did not produce an export result.");
+        {
+            result = AkmtRenderer.Render(snapshot, externalPackage, assetsRoot, _fonts, _images);
+        }
+        else
+        {
+            result = RenderBuiltIn(CreateArtwork(snapshot, assetsRoot, library))
+                ?? throw new InvalidOperationException("The built-in renderer did not produce an export result.");
+        }
+        if (result.PortraitSourceStamp is null && snapshot.PortraitAsset.IsEmpty && !string.IsNullOrWhiteSpace(snapshot.PortraitFilePath))
+        {
+            var stamp = PortraitSourceValidator.ValidateSnapshotSource(snapshot, requireFullContentHash: true);
+            result = result with { PortraitSourceStamp = stamp?.CacheToken };
+        }
+        return result;
     }
 
     public RenderResult RenderPreview(DocumentSnapshot snapshot, string assetsRoot, AkmtTemplatePackage? externalPackage = null, CustomLibraryStore? library = null, int maxPreviewEdge = 1280)
     {
+        RenderResult result;
         if (externalPackage is not null)
-            return AkmtRenderer.Render(snapshot, externalPackage, assetsRoot, _fonts, _images);
-
-        var art = CreateArtwork(snapshot, assetsRoot, library);
-        art.PreviewOnly = true;
-        art.PreviewMaxEdge = maxPreviewEdge;
-        return RenderBuiltIn(art)
-            ?? throw new InvalidOperationException("The built-in renderer did not produce a preview result.");
+        {
+            result = AkmtRenderer.Render(snapshot, externalPackage, assetsRoot, _fonts, _images);
+        }
+        else
+        {
+            var art = CreateArtwork(snapshot, assetsRoot, library);
+            art.PreviewOnly = true;
+            art.PreviewMaxEdge = maxPreviewEdge;
+            result = RenderBuiltIn(art)
+                ?? throw new InvalidOperationException("The built-in renderer did not produce a preview result.");
+        }
+        if (result.PortraitSourceStamp is null && snapshot.PortraitAsset.IsEmpty && !string.IsNullOrWhiteSpace(snapshot.PortraitFilePath))
+        {
+            var stamp = PortraitSourceValidator.ValidateSnapshotSource(snapshot, requireFullContentHash: false);
+            result = result with { PortraitSourceStamp = stamp?.CacheToken };
+        }
+        return result;
     }
 
     public PreviewSandwich RenderPreviewSandwich(DocumentSnapshot snapshot, string assetsRoot, CustomLibraryStore? library = null)
     {
+        PortraitSourceValidator.ValidateSnapshotSource(snapshot);
         var art = CreateArtwork(snapshot, assetsRoot, library);
         art.IsDragPreview = true;
         RenderBuiltIn(art);
         return art.DragPreview ?? throw new InvalidOperationException("The built-in renderer did not produce drag layers.");
+    }
+
+    public BackPreviewSandwich? RenderBackPreviewSandwich(DocumentSnapshot snapshot, string assetsRoot, CustomLibraryStore? library = null)
+    {
+        if (!StageElementPlacement.SupportsBackImage(snapshot.TemplateId.Value))
+            return null;
+        PortraitSourceValidator.ValidateSnapshotSource(snapshot);
+        var art = CreateArtwork(snapshot, assetsRoot, library);
+        art.IsBackDragPreview = true;
+        RenderBuiltIn(art);
+        return art.BackDragPreview;
     }
 
     public PreviewSandwich RenderCutoutReference(DocumentSnapshot snapshot, string assetsRoot,
@@ -77,7 +111,11 @@ public sealed class RenderService : IDisposable
 #endif
             _ => throw new InvalidOperationException($"No renderer registered for '{art.Definition.Id}'.")
         };
-        return result is null ? null : result with { StageLogos = art.StageLogos.ToArray() };
+        return result is null ? null : result with
+        {
+            StageLogos = art.StageLogos.ToArray(),
+            PortraitSourceStamp = art.UsedPortraitSourceStamp
+        };
     }
 
     public RgbaBuffer RenderPromo(DocumentSnapshot snapshot, RenderResult result, string assetsRoot, AkmtTemplatePackage? externalPackage = null) =>

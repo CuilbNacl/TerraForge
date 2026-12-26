@@ -69,7 +69,30 @@ internal sealed class MainWindow : Window
     private readonly RenderService _renderer = new();
     private readonly DispatcherTimer _delay = new() { Interval = TimeSpan.FromMilliseconds(16) };
     private readonly DispatcherTimer _sandwichDelay = new() { Interval = TimeSpan.FromMilliseconds(220) };
+    private readonly DispatcherTimer _backSandwichDelay = new() { Interval = TimeSpan.FromMilliseconds(220) };
     private readonly DispatcherTimer _prefsDelay = new() { Interval = TimeSpan.FromMilliseconds(450) };
+    private readonly CutoutSessionGuard _cutoutGuard = new();
+    private readonly ExportStateGuard _exportGuard = new();
+    private readonly SlotImportCoordinator _importCoordinator = new();
+    private readonly PromoSettingsState _promoSettings;
+    private bool _confirmedClose;
+    private bool _lastPreviewErrorIsPortraitSource;
+
+    // Preview failure / stale banner (Items 03 & 22)
+    private readonly Border _previewErrorBanner = new()
+    {
+        IsVisible = false,
+        HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Top,
+        Margin = new Thickness(16, 12, 16, 0),
+        CornerRadius = new CornerRadius(8),
+        BorderThickness = new Thickness(1),
+        Padding = new Thickness(12, 8)
+    };
+    private readonly TextBlock _previewErrorText = new() { FontSize = 11.5, TextWrapping = TextWrapping.Wrap, MaxWidth = 560, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Button _previewRetryBtn = new() { Focusable = false };
+    private readonly Button _previewRelocateBtn = new() { Focusable = false, IsVisible = false };
+    private readonly Button _previewRemovePortraitBtn = new() { Focusable = false, IsVisible = false };
 
     private UiTheme _theme;
     private PreviewTab _activeTab = PreviewTab.Cards;
@@ -282,6 +305,7 @@ internal sealed class MainWindow : Window
     private long _portraitAssetRev;
     private WriteableBitmap? _portraitProxyBmp;
     private readonly LivePortraitStageControl _frontStage = new();
+    private readonly LivePortraitStageControl _backStage = new();
     private WriteableBitmap? _dragUnderlayBmp, _dragOverlayBmp, _dragMaskBmp;
     private PreviewPortraitPlacement? _dragPlacement;
     private (float Scale, float X, float Y)? _dragBackgroundPlacement;
@@ -292,19 +316,31 @@ internal sealed class MainWindow : Window
     private bool _dragLayersCurrent;
     private int _sandwichRevision;
     private bool _sandwichBusy;
+    // Back portrait 60 FPS GPU drag sandwich state (Item 05)
+    private WriteableBitmap? _backProxyBmp, _backUnderlayBmp, _backOverlayBmp, _backMaskBmp;
+    private IBrush? _backMaskBrush;
+    private long _backProxyAssetId;
+    private string? _backDragTemplateId;
+    private bool _backDragLayersCurrent;
+    private int _backSandwichRevision;
+    private bool _backSandwichBusy;
+    private double _backSandwichOpacity = 1.0;
     private (Rect Front, Rect Back, bool HasBack, bool ShowBox, bool ShowRulers, double Px, double Py, double Pw, double Ph, double Rot, double Zoom, bool OnBack, bool Rotation) _lastOverlayState;
     private bool IsPortraitGesture => IsTransformGesture && _stageSelection == StageSelection.FrontPortrait;
+    private bool IsBackPortraitGesture => IsTransformGesture && _stageSelection == StageSelection.BackPortrait;
     private bool IsTransformGesture => _activeHandle is not (TransformHandle.None or TransformHandle.GuideH or TransformHandle.GuideV);
     private StackPanel _frontLabelRow = null!;
-    private bool HasActivePortrait => _portraitBytes.Length > 0 || !string.IsNullOrWhiteSpace(_portraitFilePath);
+    private bool HasActivePortrait => !_portraitMedia.IsEmpty || !string.IsNullOrWhiteSpace(_portraitFilePath);
     private readonly CheckBox _alphaLevels = new() { IsChecked = false };
     private readonly Slider _alphaBlack = new() { Minimum = 0, Maximum = 254, Value = 175 };
     private readonly Slider _alphaWhite = new() { Minimum = 1, Maximum = 255, Value = 241 };
     private readonly Slider _alphaGamma = new() { Minimum = 0.1, Maximum = 3.0, Value = 1.0 };
     private readonly Button _alphaResetBtn = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     private StackPanel _alphaParamsBox = null!;
-    private string? _skinpassBgFileName;
-    private string? _skinpassBackFileName;
+    private string? _bgFileName;
+    private string? _backImgFileName;
+    private sealed record TemplateSlotNames(string? BgName, string? BackName);
+    private readonly Dictionary<string, TemplateSlotNames> _slotNamesByTemplate = new(StringComparer.OrdinalIgnoreCase);
     private Border _skinpassFrontDropHost = null!;
     private Border _skinpassBgDropHost = null!;
     private Border _skinpassBackDropHost = null!;
@@ -376,7 +412,6 @@ internal sealed class MainWindow : Window
     private readonly TranslateTransform _stagePanTransform = new();
     private readonly ScaleTransform _stageZoomTransform = new(1, 1);
     private readonly CanvasOverlay _overlay = new();
-    private readonly Image _back = new() { Stretch = Stretch.Uniform };
     private readonly Grid _frontFrame = new() { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 8, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     private readonly Grid _backFrame = new() { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 8, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
 
@@ -395,16 +430,17 @@ internal sealed class MainWindow : Window
     private bool _guideOnBack;
     private IReadOnlyList<StageLogoGeometry> _stageLogos = [];
     private StageTransformBounds? _stageBounds;
-    private byte[]? _backDimensionsSource;
+    private long _backDimensionsAssetId;
     private int _backWidth, _backHeight;
     private Point _dragStartDocCenter;
     private Point _dragPivotDoc;
     private Point _dragHandleDoc;
+    private double _dragStartLocalAbsX, _dragStartLocalAbsY;
     private double _dragOffsetScaleX, _dragOffsetScaleY;
+    private bool _pendingSelectDrag;
     private Border _genericBackDropHost = null!;
     private StackPanel _genericBackUpload = null!;
     private readonly TextBlock _genericBackTitle = new() { VerticalAlignment = VerticalAlignment.Center };
-    private int _backImportRevision;
 
     // Unified fixed-space viewport gesture state
     private bool _panningStage;
@@ -426,23 +462,22 @@ internal sealed class MainWindow : Window
     private string? _activeTemplateId;
     private readonly Dictionary<string, DocumentSnapshot> _savedByTemplate = new(StringComparer.OrdinalIgnoreCase);
 
-    // State buffers
-    private byte[] _portraitBytes = [];
-    private byte[] _bgBytes = [];
-    private byte[] _backImgBytes = [];
-    private byte[] _customLogoBytes = [];
+    // State buffers (immutable zero-copy media assets - Item 07)
+    private ImmutableMediaBytes _portraitMedia = ImmutableMediaBytes.Empty;
+    private ImmutableMediaBytes _bgMedia = ImmutableMediaBytes.Empty;
+    private ImmutableMediaBytes _backImgMedia = ImmutableMediaBytes.Empty;
+    private ImmutableMediaBytes _customLogoMedia = ImmutableMediaBytes.Empty;
     private PortraitMask? _portraitMask;
     private WriteableBitmap? _bitmap;
     private WriteableBitmap? _backBitmap;
     private RenderResult? _result;
     private DocumentSnapshot? _templateDefaults;
-    private int _importRevision;
     private int _revision;
     private int _renderedRevision = -1;
     private int _fullQualityRevision = -1;
     private bool _busy;
     private bool _exporting;
-    private bool _closed;
+    private volatile bool _closed;
 
     private string PrefsPath => Path.Combine(_paths.UserData, "ui-prefs.json");
 
@@ -464,20 +499,34 @@ internal sealed class MainWindow : Window
         _promoBgColor = SwatchStore.Normalize(prefs.PromoBgColor) ?? "#282828";
         _nameplateHasHole = prefs.NameplateHasHole;
         _pass2BgOpacity = Math.Clamp(prefs.Pass2BgOpacity, 0.1f, 1f);
+        _promoSettings = new PromoSettingsState(_promoBgColor, _pass2BgOpacity, _nameplateHasHole);
 
         // Initialize inline preview views
-        _promoView = new PromoView(_renderer, _assets, _swatches, _theme, _english);
+        _promoView = new PromoView(_renderer, _assets, _swatches, _promoSettings, _theme, _english);
         _acrylic3DView = new Acrylic3DView(_theme, _english);
         _layersView = new LayersView(_theme, _english);
+        bool CanCommitSubTabExport(string tplId, int mainRev) => !_closed && _exportGuard.IsMainStateCurrentForSubTab(tplId, mainRev);
+        _promoView.CanCommitExport = CanCommitSubTabExport;
+        _acrylic3DView.CanCommitExport = CanCommitSubTabExport;
+        _layersView.CanCommitExport = CanCommitSubTabExport;
         _promoView.IsVisible = false;
         _acrylic3DView.IsVisible = false;
         _layersView.IsVisible = false;
         _promoView.SettingsChanged += () =>
         {
-            _promoBgColor = _promoView.CommittedBgColor;
-            _pass2BgOpacity = _promoView.SelectedPass2Opacity;
-            _nameplateHasHole = _promoView.SelectedNameplateHole;
-            _npHoleBox.IsChecked = _nameplateHasHole;
+            var snap = _promoSettings.Snapshot;
+            _promoBgColor = snap.BgColor;
+            _pass2BgOpacity = snap.Pass2BgOpacity;
+            _nameplateHasHole = snap.NameplateHasHole;
+            if (_npHoleBox.IsChecked != _nameplateHasHole)
+            {
+                bool prev = _suppressSchedule;
+                _suppressSchedule = true;
+                try { _npHoleBox.IsChecked = _nameplateHasHole; }
+                finally { _suppressSchedule = prev; }
+                if (string.Equals(_selectedTemplate?.Id, "nameplate", StringComparison.OrdinalIgnoreCase))
+                    Schedule();
+            }
             SavePrefs();
         };
 
@@ -820,9 +869,9 @@ internal sealed class MainWindow : Window
         _skinpassFrontDropBtn.Click += async (_, _) => await PickPortraitOrPsdAsync();
         _skinpassBgDropBtn.Click += async (_, _) => await PickBgOrPsdAsync();
         foreach (var button in new[] { _clearBgBtn, _skinpassClearBgBtn })
-            button.Click += (_, _) => { _bgBytes = []; _skinpassBgFileName = null; UpdatePortraitLabels(); Schedule(); };
+            button.Click += (_, _) => { _importCoordinator.InvalidateSlot(ImportSlotKind.Background); _bgMedia = ImmutableMediaBytes.Empty; _bgFileName = null; ClearDragLayers(); UpdatePortraitLabels(); Schedule(); };
         _skinpassResetBtn.Click += (_, _) => _resetPortraitBtn.RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        _skinpassCutoutBtn.Click += (_, _) => SwitchTab(PreviewTab.Cutout);
+        _skinpassCutoutBtn.Click += async (_, _) => await SwitchTabAsync(PreviewTab.Cutout);
         _alphaResetBtn.Click += (_, _) =>
         {
             _suppressSchedule = true;
@@ -832,26 +881,41 @@ internal sealed class MainWindow : Window
             _suppressSchedule = false;
             Schedule();
         };
-        _importBgBtn.Click += async (_, _) => await PickImageAsync(bytes => { _bgBytes = bytes; }, en => I18n.T(en, "选择背景图", "Pick Background"), (en, fn) => I18n.T(en, $"已加载背景：{fn}", $"Loaded background: {fn}"));
+        _importBgBtn.Click += async (_, _) => await PickImageAsync(ImportSlotKind.Background, (media, fn) => { _bgMedia = media; _bgFileName = fn; ClearDragLayers(); }, en => I18n.T(en, "选择背景图", "Pick Background"), (en, fn) => I18n.T(en, $"已加载背景：{fn}", $"Loaded background: {fn}"));
         foreach (var button in new[] { _importBackImgBtn, _skinpassImportBackBtn })
             button.Click += async (_, _) =>
             {
                 var template = _selectedTemplate;
-                var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+                var ticket = _importCoordinator.BeginRequest(ImportSlotKind.BackImage);
+                try
                 {
-                    Title = I18n.T(_english, "选择背面立绘", "Pick Back Portrait"),
-                    AllowMultiple = false,
-                    FileTypeFilter = [new FilePickerFileType("Image") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.psd"] }]
-                });
-                if (template == _selectedTemplate && files.FirstOrDefault()?.TryGetLocalPath() is { } path)
-                    await HandleDroppedBackImageAsync(path);
+                    var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+                    {
+                        Title = I18n.T(_english, "选择背面立绘", "Pick Back Portrait"),
+                        AllowMultiple = false,
+                        FileTypeFilter = [new FilePickerFileType("Image") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.psd"] }]
+                    });
+                    if (!_closed && _importCoordinator.IsRequestCurrent(ticket) && template == _selectedTemplate
+                        && files.FirstOrDefault()?.TryGetLocalPath() is { } path)
+                    {
+                        await HandleDroppedBackImageAsync(path, ticket);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (!_closed && _importCoordinator.IsRequestCurrent(ticket) && template == _selectedTemplate)
+                    {
+                        string msg = ex.GetBaseException().Message;
+                        SetStatus(en => I18n.T(en, $"背面图选择失败：{msg}", $"Back image picker failed: {msg}"));
+                    }
+                }
             };
         foreach (var button in new[] { _clearBackImgBtn, _skinpassClearBackBtn })
-            button.Click += (_, _) => { _backImportRevision++; _backImgBytes = []; _skinpassBackFileName = null; UpdatePortraitLabels(); Schedule(); };
+            button.Click += (_, _) => { _importCoordinator.InvalidateSlot(ImportSlotKind.BackImage); _backImgMedia = ImmutableMediaBytes.Empty; _backImgFileName = null; ClearBackProxy(); ClearBackDragLayers(); UpdatePortraitLabels(); Schedule(); };
         foreach (var button in new[] { _importCustomLogoBtn, _skinpassImportLogoBtn })
-            button.Click += async (_, _) => await PickImageAsync(bytes =>
+            button.Click += async (_, _) => await PickImageAsync(ImportSlotKind.CustomLogo, (media, _) =>
             {
-                _customLogoBytes = bytes;
+                _customLogoMedia = media;
                 switch (_selectedTemplate?.Id)
                 {
                     case "ram": _logoMode.SelectedIndex = (int)LogoMode.Image; break;
@@ -861,19 +925,22 @@ internal sealed class MainWindow : Window
                 }
             }, en => I18n.T(en, "选择自定义 Logo", "Pick Custom Logo"),
                 (en, fn) => I18n.T(en, $"已加载 Logo：{fn}", $"Loaded logo: {fn}"), allowSvg: true);
-        _clearPortraitBtn.Click += (_, _) => ClearFrontPortrait();
-        _skinpassClearFrontBtn.Click += (_, _) => ClearFrontPortrait();
+        _clearPortraitBtn.Click += async (_, _) => await ClearFrontPortraitAsync();
+        _skinpassClearFrontBtn.Click += async (_, _) => await ClearFrontPortraitAsync();
         _importAkmtPillBtn.Click += async (_, _) => await ImportAkmtAsync();
         _removeAkmtBtn.Click += (_, _) => RemoveSelectedAkmt();
         _libraryBtn.Click += async (_, _) => await OpenLibraryAsync();
 
         // Inline preview tabs (ZERO popup windows!)
-        _tabCardsBtn.Click += (_, _) => SwitchTab(PreviewTab.Cards);
-        _tabPromoBtn.Click += (_, _) => SwitchTab(PreviewTab.Promo);
-        _tab3dBtn.Click += (_, _) => SwitchTab(PreviewTab.Acrylic3D);
-        _tabLayersBtn.Click += (_, _) => SwitchTab(PreviewTab.Layers);
-        _tabCutoutBtn.Click += (_, _) => SwitchTab(PreviewTab.Cutout);
-        _cutoutSideBtn.Click += (_, _) => SwitchTab(PreviewTab.Cutout);
+        _tabCardsBtn.Click += async (_, _) => await SwitchTabAsync(PreviewTab.Cards);
+        _tabPromoBtn.Click += async (_, _) => await SwitchTabAsync(PreviewTab.Promo);
+        _tab3dBtn.Click += async (_, _) => await SwitchTabAsync(PreviewTab.Acrylic3D);
+        _tabLayersBtn.Click += async (_, _) => await SwitchTabAsync(PreviewTab.Layers);
+        _tabCutoutBtn.Click += async (_, _) => await SwitchTabAsync(PreviewTab.Cutout);
+        _cutoutSideBtn.Click += async (_, _) => await SwitchTabAsync(PreviewTab.Cutout);
+        _previewRetryBtn.Click += (_, _) => ScheduleImmediate();
+        _previewRelocateBtn.Click += async (_, _) => await RelocatePortraitSourceAsync();
+        _previewRemovePortraitBtn.Click += async (_, _) => await ClearFrontPortraitAsync();
 
         _png.Click += async (_, _) => await SaveAsync(false);
         _psd.Click += async (_, _) => await SaveAsync(true);
@@ -904,14 +971,35 @@ internal sealed class MainWindow : Window
             if (!_closed && HasActivePortrait && _selectedTemplate is { } tpl && !IsPortraitGesture)
                 _ = PrepareDragPreviewAsync(BuildSnapshot(tpl), _revision);
         };
+        _backSandwichDelay.Tick += (_, _) =>
+        {
+            _backSandwichDelay.Stop();
+            if (!_closed && HasBackImage && _selectedTemplate is { } tpl && !IsBackPortraitGesture)
+                _ = PrepareBackDragPreviewAsync(BuildSnapshot(tpl), _revision);
+        };
+        Closing += async (_, e) =>
+        {
+            if (_confirmedClose) return;
+            if (_activeTab == PreviewTab.Cutout && _activeCutoutView is { HasUnsavedChanges: true })
+            {
+                e.Cancel = true;
+                if (await ConfirmLeaveCutoutAsync())
+                {
+                    _confirmedClose = true;
+                    Close();
+                }
+            }
+        };
         Closed += (_, _) =>
         {
             _closed = true;
             _delay.Stop();
             _sandwichDelay.Stop();
+            _backSandwichDelay.Stop();
             SavePrefs();
             ClearPreview();
             _activeCutoutView?.DisposePortrait();
+            _cutoutGuard.Reset();
             if (!_busy) _renderer.Dispose();
         };
     }
@@ -944,16 +1032,109 @@ internal sealed class MainWindow : Window
     }
 
     private int _cutoutRevision;
+    private bool _leavingCutoutPromptActive;
 
-    private void SwitchTab(PreviewTab tab)
+    private CutoutSessionBinding CurrentCutoutBinding(TemplateDefinition? tpl = null)
+    {
+        var t = tpl ?? _selectedTemplate;
+        // Bind to committed front portrait version (NOT async request sequence) so canceling a file
+        // picker or failing a decode never invalidates an active Cutout Studio session (Item 01 / 19).
+        return new CutoutSessionBinding(t?.Id ?? "", _portraitAssetRev, _importCoordinator.CommittedFrontVersion, _portraitFilePath, _portraitMedia.Length);
+    }
+
+    private async Task<bool> ConfirmLeaveCutoutAsync()
+    {
+        if (_activeTab != PreviewTab.Cutout)
+            return true;
+        if (_activeCutoutView is not { HasUnsavedChanges: true } view)
+            return true;
+        if (_leavingCutoutPromptActive)
+            return false;
+
+        _leavingCutoutPromptActive = true;
+        try
+        {
+            var choice = await ShowChoiceDialogAsync(
+                I18n.T(_english, "抠图工作台有未应用的草稿", "Unapplied Cutout Draft"),
+                I18n.T(_english, "离开当前工作台将丢失未应用的钢笔路径或构图更改。请选择操作：",
+                    "Leaving Cutout Studio will discard unapplied pen paths or transform changes. Choose an action:"),
+                I18n.T(_english, "应用并继续", "Apply & Continue"),
+                I18n.T(_english, "放弃更改", "Discard Draft"),
+                I18n.T(_english, "取消", "Cancel"));
+            if (choice == 0)
+            {
+                return await view.ApplyForLeaveAsync();
+            }
+            return choice == 1;
+        }
+        finally
+        {
+            _leavingCutoutPromptActive = false;
+        }
+    }
+
+    private async Task SwitchTabAsync(PreviewTab tab)
     {
         if (tab == PreviewTab.Cutout && !SupportsPenCutout(_selectedTemplate)) return;
-        int cutoutRevision = ++_cutoutRevision;
-        if (tab != PreviewTab.Cutout && _activeCutoutView is { } oldCutout)
+
+        // Item 01: Re-entering Cutout Studio for the same session keeps draft, undo stack, and viewport intact!
+        if (tab == PreviewTab.Cutout && _activeTab == PreviewTab.Cutout)
         {
-            _activeCutoutView = null;
-            _cutoutHost.Children.Clear();
-            oldCutout.DisposePortrait();
+            if (_cutoutGuard.ShouldReuseExisting(CurrentCutoutBinding()))
+            {
+                _activeCutoutView?.Focus();
+                return;
+            }
+            // Binding genuinely changed while Cutout Studio has an unsaved draft: NEVER silently wipe it!
+            if (_activeCutoutView is { HasUnsavedChanges: true })
+            {
+                int choice = await ShowChoiceDialogAsync(
+                    I18n.T(_english, "主画布素材已变更", "Main Portrait Source Changed"),
+                    I18n.T(_english,
+                        "主画布素材已变更，当前抠图工作台仍有未应用的草稿。重新加载将放弃当前草稿；选择保留可继续编辑或导出 PNG/PSD。",
+                        "The main portrait changed while an unapplied cutout draft is open. Reloading will discard the draft; keep it to continue or export PNG/PSD."),
+                    I18n.T(_english, "放弃草稿并重新加载", "Discard & Reload"),
+                    I18n.T(_english, "保留当前草稿", "Keep Draft"),
+                    I18n.T(_english, "取消", "Cancel"));
+                if (choice != 0)
+                {
+                    _activeCutoutView?.Focus();
+                    return;
+                }
+            }
+        }
+
+        if (_activeTab == PreviewTab.Cutout && tab != PreviewTab.Cutout)
+        {
+            if (!await ConfirmLeaveCutoutAsync())
+                return;
+        }
+
+        SwitchTabCore(tab);
+    }
+
+    private void SwitchTabCore(PreviewTab tab)
+    {
+        if (tab == PreviewTab.Cutout && !SupportsPenCutout(_selectedTemplate)) return;
+        if (tab == PreviewTab.Cutout && _activeTab == PreviewTab.Cutout && _cutoutGuard.ShouldReuseExisting(CurrentCutoutBinding()))
+        {
+            _activeCutoutView?.Focus();
+            return;
+        }
+
+        if (_activeTab == PreviewTab.Promo && tab != PreviewTab.Promo)
+            _promoSettings.ClearInvalidDraft();
+
+        int cutoutRevision = ++_cutoutRevision;
+        if (tab != PreviewTab.Cutout)
+        {
+            if (_activeCutoutView is { } oldCutout)
+            {
+                _activeCutoutView = null;
+                _cutoutHost.Children.Clear();
+                oldCutout.DisposePortrait();
+            }
+            _cutoutGuard.Reset();
         }
         _activeTab = tab;
         _cardsHost.IsVisible = tab == PreviewTab.Cards;
@@ -962,43 +1143,53 @@ internal sealed class MainWindow : Window
         _layersView.IsVisible = tab == PreviewTab.Layers;
         _cutoutHost.IsVisible = tab == PreviewTab.Cutout;
 
-        if (tab == PreviewTab.Promo && _selectedTemplate is { } pt && _result is not null)
+        if (tab == PreviewTab.Promo && _selectedTemplate is { } pt)
         {
-            if (_fullQualityRevision != _revision || _result.Layers.Count == 0)
+            if (_exportGuard.State == PreviewSessionState.Failed || _result is null || _fullQualityRevision != _revision || _result.Layers.Count == 0 || !string.Equals(_result.Template.Id, pt.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                _promoView.InvalidateResult(I18n.T(_english, "正在生成完整质量图层…", "Rendering full-resolution layers…"));
                 ScheduleImmediate();
+            }
             else
             {
                 var extPkg = pt.Id.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) ? _akmtStore.TryGet(pt.Id) : null;
-                _promoView.SetSource(BuildSnapshot(pt), _result, extPkg, _promoBgColor, _pass2BgOpacity, _npHoleBox.IsChecked == true);
+                _promoView.SetSource(BuildSnapshot(pt), _result, extPkg, _promoBgColor, _pass2BgOpacity, _npHoleBox.IsChecked == true, _renderedRevision);
             }
         }
-        else if (tab == PreviewTab.Acrylic3D && _result is not null)
+        else if (tab == PreviewTab.Acrylic3D && _selectedTemplate is { } dt)
         {
-            if (_fullQualityRevision != _revision || _result.Layers.Count == 0)
+            if (_exportGuard.State == PreviewSessionState.Failed || _result is null || _fullQualityRevision != _revision || _result.Layers.Count == 0 || !string.Equals(_result.Template.Id, dt.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                _acrylic3DView.InvalidateResult(I18n.T(_english, "正在生成完整质量图层…", "Rendering full-resolution layers…"));
                 ScheduleImmediate();
+            }
             else
-                _acrylic3DView.SetSource(_result, _assets, GetActive3DThemeColor(), _npHoleBox.IsChecked == true, resetCamera: true);
+                _acrylic3DView.SetSource(_result, _assets, GetActive3DThemeColor(), _npHoleBox.IsChecked == true, resetCamera: false, mainRevision: _renderedRevision);
         }
-        else if (tab == PreviewTab.Layers && _result is not null)
+        else if (tab == PreviewTab.Layers && _selectedTemplate is { } lt)
         {
-            if (_fullQualityRevision != _revision || _result.Layers.Count == 0)
+            if (_exportGuard.State == PreviewSessionState.Failed || _result is null || _fullQualityRevision != _revision || _result.Layers.Count == 0 || !string.Equals(_result.Template.Id, lt.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                _layersView.InvalidateResult(I18n.T(_english, "正在生成完整质量图层…", "Rendering full-resolution layers…"));
                 ScheduleImmediate();
+            }
             else
-                _layersView.SetResult(_result);
+                _layersView.SetResult(_result, _renderedRevision);
         }
         else if (tab == PreviewTab.Cutout && _selectedTemplate is { } ct)
-            _ = OpenCutoutAsync(ct, BuildSnapshot(ct), cutoutRevision);
+            _ = OpenCutoutAsync(ct, BuildSnapshot(ct), CurrentCutoutBinding(ct), cutoutRevision);
 
         UpdateTabButtonsStyle();
         if (tab == PreviewTab.Cards) _stageOuter.Focus();
         else if (tab == PreviewTab.Acrylic3D) _acrylic3DView.Focus();
     }
 
-    private async Task OpenCutoutAsync(TemplateDefinition template, DocumentSnapshot snapshot, int revision)
+    private async Task OpenCutoutAsync(TemplateDefinition template, DocumentSnapshot snapshot, CutoutSessionBinding binding, int revision)
     {
         _activeCutoutView?.DisposePortrait();
         _activeCutoutView = null;
         _cutoutHost.Children.Clear();
+        _cutoutGuard.BeginLoad(binding);
         try
         {
             var external = template.Id.StartsWith("ext:", StringComparison.OrdinalIgnoreCase)
@@ -1008,22 +1199,36 @@ internal sealed class MainWindow : Window
                 using var renderer = new RenderService();
                 return renderer.RenderCutoutReference(snapshot, _assets, _library, external);
             });
-            if (_closed || revision != _cutoutRevision || template.Id != _selectedTemplate?.Id) return;
+            if (_closed || revision != _cutoutRevision || template.Id != _selectedTemplate?.Id || CurrentCutoutBinding(template) != binding)
+                return;
             var view = new CutoutStudioView(template.Id, template.Width, template.Height, snapshot, _english,
                 reference, _theme, SupportsBackgroundLayer(template.Id),
-                en => en ? template.EnglishName : template.ChineseName, StorageProvider, SetStatus);
+                en => en ? template.EnglishName : template.ChineseName, StorageProvider, SetStatus, binding);
             view.MaskApplied += (mask, scale, x, y) =>
             {
+                if (!_cutoutGuard.TryBeginApply(CurrentCutoutBinding(), sourceReplacedInCutout: false, out var mismatch))
+                {
+                    SetStatus(en => I18n.T(en, $"未应用旧蒙版：主画布素材已变化（{mismatch}）", $"Skipped stale mask: {mismatch}"));
+                    return false;
+                }
                 _portraitMask = mask;
                 UpdateCutoutTransform(scale, x, y);
                 ClearDragLayers();
-                SwitchTab(PreviewTab.Cards);
+                ClearBackDragLayers();
+                _cutoutGuard.CompleteApply(true);
+                SwitchTabCore(PreviewTab.Cards);
                 Schedule();
+                return true;
             };
             view.CutoutBakedApplied += (character, background, name, includeBackground) =>
             {
-                _importRevision++;
-                _portraitBytes = character;
+                if (!_cutoutGuard.TryBeginApply(CurrentCutoutBinding(), sourceReplacedInCutout: view.IsSourceReplaced, out var mismatch))
+                {
+                    SetStatus(en => I18n.T(en, $"未应用旧抠图：主画布状态已变化（{mismatch}）", $"Skipped stale cutout: {mismatch}"));
+                    return false;
+                }
+                _importCoordinator.CommitFrontChange();
+                _portraitMedia = ImmutableMediaBytes.FromCopy(character);
                 _portraitFilePath = null;
                 _portraitMask = null;
                 _portraitNatW = template.Width;
@@ -1032,25 +1237,36 @@ internal sealed class MainWindow : Window
                 _stageSelection = StageSelection.FrontPortrait;
                 if (includeBackground && background is not null)
                 {
-                    _bgBytes = background;
-                    _skinpassBgFileName = name;
+                    _importCoordinator.InvalidateSlot(ImportSlotKind.Background);
+                    _bgMedia = ImmutableMediaBytes.FromCopy(background);
+                    _bgFileName = name;
                 }
                 UpdateCutoutTransform(1f, 0f, 0f, resetExtra: true);
                 ClearPortraitProxy();
                 ClearDragLayers();
-                SwitchTab(PreviewTab.Cards);
+                ClearBackDragLayers();
+                _cutoutGuard.CompleteApply(true);
+                SwitchTabCore(PreviewTab.Cards);
                 UpdatePortraitLabels();
                 SetStatus(en => I18n.T(en, $"已应用抠图：{name}", $"Applied cutout: {name}"));
                 Schedule();
+                return true;
             };
+            if (!_cutoutGuard.CompleteLoad(binding))
+            {
+                view.DisposePortrait();
+                return;
+            }
             _activeCutoutView = view;
             _cutoutHost.Children.Add(view);
         }
         catch (Exception ex)
         {
             if (_closed || revision != _cutoutRevision) return;
-            SwitchTab(PreviewTab.Cards);
-            SetStatus(en => I18n.T(en, $"无法打开钢笔蒙版：{ex.Message}", $"Unable to open pen mask: {ex.Message}"));
+            _cutoutGuard.Reset();
+            SwitchTabCore(PreviewTab.Cards);
+            string msg = ex.GetBaseException().Message;
+            SetStatus(en => I18n.T(en, $"无法打开钢笔蒙版：{msg}", $"Unable to open pen mask: {msg}"));
         }
     }
 
@@ -1253,22 +1469,32 @@ internal sealed class MainWindow : Window
 
         // Cards inline tab — COMPACT centered side-by-side cards (28px gap, matching v1.6 Image 3!)
         _frontCardBorder = new Border { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), ClipToBounds = true, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Child = _frontStage };
-        _backCardBorder = new Border { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), ClipToBounds = true, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Child = _back };
-        _frontLabelRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 6), Children = { _frontCardLabel, _frontCardTag } };
+        _backCardBorder = new Border { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), ClipToBounds = true, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Child = _backStage };
+        _frontLabelRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 22), Children = { _frontCardLabel, _frontCardTag } };
         _frontFrame.Children.Add(_frontLabelRow);
         Grid.SetRow(_frontCardBorder, 1);
         _frontFrame.Children.Add(_frontCardBorder);
         _backCardLabel.HorizontalAlignment = HorizontalAlignment.Center;
-        _backCardLabel.Margin = new Thickness(0, 0, 0, 6);
+        _backCardLabel.Margin = new Thickness(0, 0, 0, 22);
         _backFrame.Children.Add(_backCardLabel);
         Grid.SetRow(_backCardBorder, 1);
         _backFrame.Children.Add(_backCardBorder);
         _faces.Children.Add(_frontFrame);
         _faces.Children.Add(_backFrame);
 
+        _previewErrorBanner.Child = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            ItemSpacing = 8,
+            LineSpacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _previewErrorText, _previewRetryBtn, _previewRelocateBtn, _previewRemovePortraitBtn }
+        };
+
         _stageOuter = new Border { Padding = new Thickness(32), Background = Brushes.Transparent, ClipToBounds = true, Focusable = true, FocusAdorner = null, Child = _faces };
         _cardsHost.Children.Add(_stageOuter);
         _cardsHost.Children.Add(_overlay); // Unclipped overlay for rulers, guide lines & 8-handle transform box!
+        _cardsHost.Children.Add(_previewErrorBanner);
 
         // Unified inline stage container (swaps views with ZERO popup windows!)
         var stageStack = new Grid();
@@ -1459,45 +1685,54 @@ internal sealed class MainWindow : Window
         });
     }
 
-    private async Task HandleDroppedBackImageAsync(string path)
+    private async Task HandleDroppedBackImageAsync(string path, SlotImportTicket? preReservedTicket = null)
     {
-        if (!SupportsBackImage(_selectedTemplate?.Id)) return;
-        int revision = ++_backImportRevision;
+        var template = _selectedTemplate;
+        if (template is null || !SupportsBackImage(template.Id)) return;
+        string templateId = template.Id;
+        var ticket = preReservedTicket ?? _importCoordinator.BeginRequest(ImportSlotKind.BackImage);
         try
         {
             string ext = Path.GetExtension(path).ToLowerInvariant();
-            byte[] bytes;
-            if (ext == ".psd")
+            if (ext is not (".png" or ".jpg" or ".jpeg" or ".webp" or ".psd")) return;
+            var (media, natW, natH) = await Task.Run(() =>
             {
-                bytes = await Task.Run(() =>
+                if (ext == ".psd")
                 {
-                    using var fs = File.OpenRead(path);
+                    using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, bufferSize: 65536);
                     var flat = PsdReader.ReadFlattened(fs);
-                    using var img = SkiaSharp.SKImage.FromPixelCopy(
-                        new SkiaSharp.SKImageInfo(flat.Width, flat.Height, SkiaSharp.SKColorType.Rgba8888, SkiaSharp.SKAlphaType.Unpremul), flat.Pixels);
-                    using var encoded = img.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
-                    return encoded.ToArray();
-                });
-            }
-            else if (ext is ".png" or ".jpg" or ".jpeg" or ".webp")
-            {
-                bytes = await File.ReadAllBytesAsync(path);
-            }
-            else return;
-            if (_closed || revision != _backImportRevision) return;
-            using var stream = new SkiaSharp.SKMemoryStream(bytes);
-            using var codec = SkiaSharp.SKCodec.Create(stream);
-            if (codec is null) throw new InvalidDataException("Invalid image.");
-            _backImgBytes = bytes;
+                    using var ms = new MemoryStream();
+                    PngExport.Write(ms, flat, 300);
+                    ms.Position = 0;
+                    return (ImmutableMediaBytes.FromStream(ms), flat.Width, flat.Height);
+                }
+                var loaded = ImmutableMediaBytes.FromFile(path);
+                using var stream = loaded.OpenReadStream();
+                using var codec = SkiaSharp.SKCodec.Create(stream);
+                if (codec is null || codec.Info.Width <= 0 || codec.Info.Height <= 0)
+                    throw new InvalidDataException("Invalid image.");
+                return (loaded, codec.Info.Width, codec.Info.Height);
+            });
+            if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || !string.Equals(_selectedTemplate?.Id, templateId, StringComparison.OrdinalIgnoreCase))
+                return;
+            _backImgMedia = media;
+            _backDimensionsAssetId = media.AssetId;
+            _backWidth = natW;
+            _backHeight = natH;
             string fn = Path.GetFileName(path);
-            _skinpassBackFileName = fn;
+            _backImgFileName = fn;
+            ClearBackProxy();
+            ClearBackDragLayers();
             UpdatePortraitLabels();
             SetStatus(en => I18n.T(en, $"已加载背面图：{fn}", $"Loaded back image: {fn}"));
             Schedule();
         }
         catch (Exception ex)
         {
-            SetStatus(en => I18n.T(en, $"背面图加载失败：{ex.Message}", $"Failed to load back image: {ex.Message}"));
+            if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || !string.Equals(_selectedTemplate?.Id, templateId, StringComparison.OrdinalIgnoreCase))
+                return;
+            string msg = ex.GetBaseException().Message;
+            SetStatus(en => I18n.T(en, $"背面图加载失败：{msg}", $"Failed to load back image: {msg}"));
         }
     }
 
@@ -1610,14 +1845,22 @@ internal sealed class MainWindow : Window
             if (handle == TransformHandle.Body && (onOtherCard || hitLogo && _stageSelection != StageSelection.Logo))
                 handle = TransformHandle.None;
 
+            _pendingSelectDrag = false;
             if (handle == TransformHandle.None)
             {
                 if (hitLogo) _logoOnBack = onBack;
-                SelectStage(hitLogo ? StageSelection.Logo :
+                var nextSel = hitLogo ? StageSelection.Logo :
                     onBack && HasBackImage ? StageSelection.BackPortrait :
-                    onFront && HasActivePortrait ? StageSelection.FrontPortrait : StageSelection.None);
-                e.Handled = onFront || onBack;
-                return;
+                    onFront && HasActivePortrait ? StageSelection.FrontPortrait : StageSelection.None;
+                SelectStage(nextSel);
+                if (nextSel == StageSelection.None || _stageBounds is null)
+                {
+                    e.Handled = onFront || onBack;
+                    return;
+                }
+                // Item 12: First press on an unselected element selects it AND arms a thresholded immediate drag!
+                handle = TransformHandle.Body;
+                _pendingSelectDrag = true;
             }
 
             if (_stageBounds is not { } bounds || _selectedTemplate is null) return;
@@ -1655,9 +1898,15 @@ internal sealed class MainWindow : Window
             _dragCenterViewY = pivotView.Y;
             _dragStartAngleRad = Math.Atan2(vp.Y - pivotView.Y, vp.X - pivotView.X);
             _dragStartDist = Math.Max(4, Math.Sqrt((vp.X - pivotView.X) * (vp.X - pivotView.X) + (vp.Y - pivotView.Y) * (vp.Y - pivotView.Y)));
+            double startRad = -_dragStartRot * Math.PI / 180.0;
+            double sdx = vp.X - center.X, sdy = vp.Y - center.Y;
+            _dragStartLocalAbsX = Math.Max(4, Math.Abs(sdx * Math.Cos(startRad) - sdy * Math.Sin(startRad)));
+            _dragStartLocalAbsY = Math.Max(4, Math.Abs(sdx * Math.Sin(startRad) + sdy * Math.Cos(startRad)));
             _dragHandleDoc = GetDragHandleDocumentPoint(bounds.OnBackCard);
             if (IsPortraitGesture && (_portraitProxyBmp is null || !_dragLayersCurrent))
                 _ = PrepareDragPreviewAsync(BuildSnapshot(_selectedTemplate), _revision);
+            else if (IsBackPortraitGesture && (_backProxyBmp is null || !_backDragLayersCurrent))
+                _ = PrepareBackDragPreviewAsync(BuildSnapshot(_selectedTemplate), _revision);
             CaptureStagePointer(e.Pointer);
             e.Handled = true;
         };
@@ -1685,6 +1934,16 @@ internal sealed class MainWindow : Window
 
             if (IsTransformGesture && _stageBounds is { } bounds && _overlay.TransformCardRect.Width > 1)
             {
+                if (_pendingSelectDrag)
+                {
+                    double movedSq = (vp.X - _dragStartUi.X) * (vp.X - _dragStartUi.X) + (vp.Y - _dragStartUi.Y) * (vp.Y - _dragStartUi.Y);
+                    if (movedSq < 12.25) // 3.5px click-vs-drag threshold so single click only selects!
+                    {
+                        e.Handled = true;
+                        return;
+                    }
+                    _pendingSelectDrag = false;
+                }
                 if (!_dragMoved)
                     _revision++;
                 _dragMoved = true;
@@ -1729,12 +1988,10 @@ internal sealed class MainWindow : Window
                         double rad = -_dragStartRot * Math.PI / 180.0;
                         double lx = dx * Math.Cos(rad) - dy * Math.Sin(rad);
                         double ly = dx * Math.Sin(rad) + dy * Math.Cos(rad);
-                        double baseHalfW = Math.Max(4, _dragStartW * pxPerDocX * 0.5);
-                        double baseHalfH = Math.Max(4, _dragStartH * pxPerDocY * 0.5);
                         if (_activeHandle is TransformHandle.Left or TransformHandle.Right or TransformHandle.TopLeft or TransformHandle.TopRight or TransformHandle.BottomLeft or TransformHandle.BottomRight)
-                            _portraitScaleX = (float)Math.Clamp(_dragStartScaleX * (Math.Abs(lx) / baseHalfW), 0.1, 8.0);
+                            _portraitScaleX = (float)Math.Clamp(_dragStartScaleX * (Math.Abs(lx) / _dragStartLocalAbsX), 0.1, 8.0);
                         if (_activeHandle is TransformHandle.Top or TransformHandle.Bottom or TransformHandle.TopLeft or TransformHandle.TopRight or TransformHandle.BottomLeft or TransformHandle.BottomRight)
-                            _portraitScaleY = (float)Math.Clamp(_dragStartScaleY * (Math.Abs(ly) / baseHalfH), 0.1, 8.0);
+                            _portraitScaleY = (float)Math.Clamp(_dragStartScaleY * (Math.Abs(ly) / _dragStartLocalAbsY), 0.1, 8.0);
                     }
                     else
                     {
@@ -1750,6 +2007,7 @@ internal sealed class MainWindow : Window
                 }
                 SyncOverlay();
                 if (IsPortraitGesture && _dragLayersCurrent) ShowLiveDragGhost();
+                else if (IsBackPortraitGesture && _backDragLayersCurrent) ShowLiveBackDragGhost();
                 else
                 {
                     if (_stageSelection == StageSelection.Logo) ScheduleLogoPreferences();
@@ -1794,12 +2052,14 @@ internal sealed class MainWindow : Window
             }
             if (_activeHandle != TransformHandle.None)
             {
+                bool wasMoved = _dragMoved;
                 _activeHandle = TransformHandle.None;
+                _pendingSelectDrag = false;
                 _overlay.ActiveSnapH = _overlay.ActiveSnapV = null;
                 _overlay.SnapToCardCenterH = _overlay.SnapToCardCenterV = false;
                 e.Pointer.Capture(null);
                 SyncOverlay();
-                if (_dragMoved || _renderedRevision != _revision) ScheduleImmediate();
+                if (wasMoved || _renderedRevision != _revision) ScheduleImmediate();
                 e.Handled = true;
             }
         };
@@ -1807,13 +2067,15 @@ internal sealed class MainWindow : Window
         {
             _stagePointer = null;
             bool finishTransform = IsTransformGesture;
+            bool wasMoved = _dragMoved;
             _panningStage = false;
+            _pendingSelectDrag = false;
             _activeHandle = TransformHandle.None;
             _activeGuide = null;
             _overlay.ActiveSnapH = _overlay.ActiveSnapV = null;
             _overlay.SnapToCardCenterH = _overlay.SnapToCardCenterV = false;
             SyncOverlay();
-            if (finishTransform && (_dragMoved || _renderedRevision != _revision))
+            if (finishTransform && (wasMoved || _renderedRevision != _revision))
                 ScheduleImmediate();
         };
 
@@ -1955,7 +2217,7 @@ internal sealed class MainWindow : Window
         _backCardBorder.Height = ch;
     }
 
-    private bool HasBackImage => SupportsBackImage(_selectedTemplate?.Id) && _backImgBytes.Length > 0;
+    private bool HasBackImage => SupportsBackImage(_selectedTemplate?.Id) && !_backImgMedia.IsEmpty;
 
     private void SelectStage(StageSelection selection)
     {
@@ -2018,10 +2280,10 @@ internal sealed class MainWindow : Window
             case StageSelection.FrontPortrait when HasActivePortrait && _portraitNatW > 0 && _portraitNatH > 0:
                 return GetFrontBounds(tpl);
             case StageSelection.BackPortrait when HasBackImage:
-                if (!ReferenceEquals(_backDimensionsSource, _backImgBytes))
+                if (_backDimensionsAssetId != _backImgMedia.AssetId)
                 {
-                    _backDimensionsSource = _backImgBytes;
-                    using var stream = new SkiaSharp.SKMemoryStream(_backImgBytes);
+                    _backDimensionsAssetId = _backImgMedia.AssetId;
+                    using var stream = _backImgMedia.OpenReadStream();
                     using var codec = SkiaSharp.SKCodec.Create(stream);
                     _backWidth = codec?.Info.Width ?? 0;
                     _backHeight = codec?.Info.Height ?? 0;
@@ -2094,6 +2356,8 @@ internal sealed class MainWindow : Window
         _overlay.InvalidateVisual();
         if (_frontStage.IsLiveDragActive)
             ShowLiveDragGhost();
+        if (_backStage.IsLiveDragActive)
+            ShowLiveBackDragGhost();
     }
 
     private void UpdateModePillsStyle()
@@ -2176,6 +2440,12 @@ internal sealed class MainWindow : Window
         _frontCardLabel.Foreground = _theme.Muted;
         _frontCardTag.Foreground = _theme.Accent;
         _backCardLabel.Foreground = _theme.Muted;
+        _previewErrorBanner.Background = _theme.Panel;
+        _previewErrorBanner.BorderBrush = _theme.DangerText;
+        _previewErrorText.Foreground = _theme.DangerText;
+        UiTheme.StyleButton(_previewRetryBtn, _theme.Accent, _theme.AccentInk, _theme.Accent, fontSize: 11, weight: FontWeight.SemiBold, padding: new Thickness(8, 3));
+        UiTheme.StyleButton(_previewRelocateBtn, _theme.PanelAlt, _theme.Text, _theme.Border, fontSize: 11, padding: new Thickness(8, 3));
+        UiTheme.StyleButton(_previewRemovePortraitBtn, _theme.InputBg, _theme.DangerText, _theme.Border, fontSize: 11, padding: new Thickness(8, 3));
         _overlay.SetTheme(_lightTheme);
 
         foreach (var d in _dividers) d.Background = _theme.Border;
@@ -2252,9 +2522,11 @@ internal sealed class MainWindow : Window
             var captured = tpl;
             string prefix = tpl.Id.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) ? "✦ " : "";
             var btn = new Button { Content = prefix + (_english ? tpl.EnglishName : tpl.ChineseName), Margin = new Thickness(1.5), Focusable = false };
-            btn.Click += (_, _) =>
+            btn.Click += async (_, _) =>
             {
                 if (_selectedTemplate?.Id == captured.Id) return;
+                if (_activeTab == PreviewTab.Cutout && !await ConfirmLeaveCutoutAsync())
+                    return;
                 _selectedTemplate = captured;
                 UpdateTemplatePillsStyle();
                 ApplyTemplateDefaults();
@@ -2501,6 +2773,8 @@ internal sealed class MainWindow : Window
                 }
                 if (box == _portraitX || box == _portraitY)
                     SchedulePortraitTransform();
+                else if (box == _backImgX || box == _backImgY)
+                    ScheduleBackPortraitTransform();
                 else
                     Schedule();
                 if (box == _logoX || box == _logoY || box == _brandX || box == _brandY)
@@ -2509,7 +2783,11 @@ internal sealed class MainWindow : Window
         foreach (var cb in new[] { _solidColor, _barcodeSync, _barcodeStartStop, _pass1BarcodeSyncTheme, _backSilSync, _logoTint, _wmHatched, _wmOutline, _wmMirrored, _hangtagBrandTop, _npHoleBox, _alphaLevels })
             cb.IsCheckedChanged += (_, _) =>
             {
-                if (cb == _npHoleBox) _nameplateHasHole = _npHoleBox.IsChecked == true;
+                if (cb == _npHoleBox)
+                {
+                    _nameplateHasHole = _npHoleBox.IsChecked == true;
+                    _promoSettings.SetNameplateHole(_nameplateHasHole, out _);
+                }
                 if (cb == _alphaLevels) _alphaParamsBox.IsVisible = _alphaLevels.IsChecked == true;
                 if (!_suppressSchedule)
                 {
@@ -2535,6 +2813,10 @@ internal sealed class MainWindow : Window
                 {
                     UpdatePortraitLabels();
                     SchedulePortraitTransform();
+                }
+                else if (sl == _backImgScale || sl == _backImgOpacity || sl == _skinpassBackOp)
+                {
+                    ScheduleBackPortraitTransform();
                 }
                 else Schedule();
                 if (sl == _logoScale || sl == _brandScale)
@@ -2633,7 +2915,7 @@ internal sealed class MainWindow : Window
 
     private void UpdateRulerLabelMargin()
     {
-        double bottom = _overlay.ShowRulers ? 22 : 6;
+        double bottom = _overlay.ShowRulers ? 36 : 22;
         _frontLabelRow.Margin = new Thickness(0, 0, 0, bottom);
         _backCardLabel.Margin = new Thickness(0, 0, 0, bottom);
     }
@@ -2662,6 +2944,141 @@ internal sealed class MainWindow : Window
         _dragPlacement = null;
         _dragBackgroundPlacement = null;
         _dragLayersCurrent = false;
+    }
+
+    private void ClearBackProxy()
+    {
+        HideLiveBackDragGhost();
+        _backStage.SetPortraitProxy(null);
+        _backProxyBmp?.Dispose();
+        _backProxyBmp = null;
+        _backProxyAssetId = 0;
+    }
+
+    private void ClearBackDragLayers()
+    {
+        HideLiveBackDragGhost();
+        _backStage.SetDragLayers(null, null, null);
+        _backMaskBrush = null;
+        _backUnderlayBmp?.Dispose();
+        _backOverlayBmp?.Dispose();
+        _backMaskBmp?.Dispose();
+        _backUnderlayBmp = _backOverlayBmp = _backMaskBmp = null;
+        _backDragTemplateId = null;
+        _backDragLayersCurrent = false;
+    }
+
+    private void ShowLiveBackDragGhost()
+    {
+        if (_backProxyBmp is null || _selectedTemplate is not { } tpl || !HasBackImage) return;
+        if (_backDimensionsAssetId != _backImgMedia.AssetId)
+        {
+            _backDimensionsAssetId = _backImgMedia.AssetId;
+            using var stream = _backImgMedia.OpenReadStream();
+            using var codec = SkiaSharp.SKCodec.Create(stream);
+            _backWidth = codec?.Info.Width ?? 0;
+            _backHeight = codec?.Info.Height ?? 0;
+        }
+        if (StageElementPlacement.ComputeBackPortraitRect(tpl, _backWidth, _backHeight,
+            (float)_backImgScale.Value, StageOffset(_backImgX), StageOffset(_backImgY)) is not { } bounds)
+            return;
+        bool layered = _backDragLayersCurrent && string.Equals(_backDragTemplateId, tpl.Id, StringComparison.OrdinalIgnoreCase);
+        double opacity = tpl.Id == "skinpass" ? _skinpassBackOp.Value
+            : tpl.Id is "ram" or "floppy" ? _backImgOpacity.Value
+            : _backSandwichOpacity;
+        _backStage.ShowLiveDrag(tpl.Width, tpl.Height,
+            bounds.X, bounds.Y, bounds.Width, bounds.Height,
+            0, false, false, layered, portraitOpacity: opacity);
+    }
+
+    private void HideLiveBackDragGhost()
+    {
+        _backStage.HideLiveDrag();
+    }
+
+    private async Task PrepareBackDragPreviewAsync(DocumentSnapshot snapshot, int revision)
+    {
+        if (!SupportsBackImage(snapshot.TemplateId.Value) || snapshot.BackImageAsset.IsEmpty)
+        {
+            ClearBackDragLayers();
+            ClearBackProxy();
+            return;
+        }
+
+        int myRev = ++_backSandwichRevision;
+        _backSandwichBusy = true;
+        string templateId = snapshot.TemplateId.Value;
+        long assetId = snapshot.BackImageAsset.AssetId;
+
+        try
+        {
+            if (_backProxyBmp is null || assetId == 0 || _backProxyAssetId != assetId)
+            {
+                var rgba = await Task.Run(() => BitmapDecodeCache.BuildProxyRgba(null, snapshot.BackImageAsset, PreviewSandwich.MaxTextureEdge));
+                if (_closed || myRev != _backSandwichRevision) return;
+                var bmp = MakeBitmap(rgba);
+                var old = _backProxyBmp;
+                _backProxyBmp = bmp;
+                _backStage.SetPortraitProxy(bmp);
+                _backProxyAssetId = assetId;
+                old?.Dispose();
+                if (IsBackPortraitGesture) ShowLiveBackDragGhost();
+            }
+
+            if (!_backDragLayersCurrent || !string.Equals(_backDragTemplateId, templateId, StringComparison.OrdinalIgnoreCase))
+            {
+                var layers = await Task.Run(() => _renderer.RenderBackPreviewSandwich(snapshot, _assets, _library));
+                if (_closed || myRev != _backSandwichRevision || layers is null) return;
+
+                bool wasDragging = _backStage.IsLiveDragActive;
+                var oldUnder = _backUnderlayBmp;
+                var oldOver = _backOverlayBmp;
+                var oldMask = _backMaskBmp;
+                _backUnderlayBmp = MakeBitmap(layers.Underlay);
+                _backOverlayBmp = MakeBitmap(layers.Overlay);
+                if (layers.BackClipMask is { } mask)
+                {
+                    _backMaskBmp = MakeBitmap(mask);
+                    _backMaskBrush = new ImageBrush(_backMaskBmp) { Stretch = Stretch.Fill };
+                }
+                else
+                {
+                    _backMaskBmp = null;
+                    _backMaskBrush = null;
+                }
+                _backDragTemplateId = templateId;
+                _backSandwichOpacity = layers.BackOpacity;
+                _backDragLayersCurrent = true;
+                _backStage.SetDragLayers(_backUnderlayBmp, _backOverlayBmp, _backMaskBrush);
+                oldUnder?.Dispose();
+                oldOver?.Dispose();
+                oldMask?.Dispose();
+                if (wasDragging || IsBackPortraitGesture)
+                {
+                    SyncOverlay(force: true);
+                    ShowLiveBackDragGhost();
+                }
+                return;
+            }
+            _backDragLayersCurrent = true;
+            if (IsBackPortraitGesture)
+            {
+                SyncOverlay(force: true);
+                ShowLiveBackDragGhost();
+            }
+        }
+        catch (Exception ex)
+        {
+            if (_closed || myRev != _backSandwichRevision) return;
+            System.Diagnostics.Debug.WriteLine($"Could not prepare back drag preview: {ex}");
+            if (!string.Equals(_backDragTemplateId, templateId, StringComparison.OrdinalIgnoreCase))
+                ClearBackDragLayers();
+        }
+        finally
+        {
+            if (myRev == _backSandwichRevision)
+                _backSandwichBusy = false;
+        }
     }
 
     private void ShowLiveDragGhost()
@@ -2702,7 +3119,7 @@ internal sealed class MainWindow : Window
         var key = (Revision: snapshot.PortraitRevision, Levels: snapshot.PortraitAlphaLevelsEnabled,
             Black: snapshot.PortraitAlphaBlack, White: snapshot.PortraitAlphaWhite, Gamma: snapshot.PortraitAlphaGamma);
         string templateId = snapshot.TemplateId.Value;
-        bool linkedBackground = !snapshot.BackgroundBytes.IsEmpty &&
+        bool linkedBackground = !snapshot.BackgroundAsset.IsEmpty &&
             templateId is "pass2" or "as25" or "endfield";
         (float Scale, float X, float Y)? backgroundPlacement = linkedBackground
             ? (snapshot.PortraitScale, snapshot.PortraitX, snapshot.PortraitY)
@@ -2713,7 +3130,7 @@ internal sealed class MainWindow : Window
             if (_dragProxyKey != key)
             {
                 var rgba = await Task.Run(() => BitmapDecodeCache.BuildProxyRgba(snapshot.PortraitFilePath,
-                    snapshot.PortraitBytes, PreviewSandwich.MaxTextureEdge, key.Levels, key.Black, key.White, key.Gamma));
+                    snapshot.PortraitAsset, PreviewSandwich.MaxTextureEdge, key.Levels, key.Black, key.White, key.Gamma));
                 if (_closed || mySandwichRev != _sandwichRevision) return;
                 var bmp = MakeBitmap(rgba);
                 var old = _portraitProxyBmp;
@@ -2789,6 +3206,19 @@ internal sealed class MainWindow : Window
         }
     }
 
+    private static void SetDropzoneLabel(Button btn, string displayText, string? tooltip = null)
+    {
+        btn.Content = new TextBlock
+        {
+            Text = displayText,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextWrapping = TextWrapping.NoWrap,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTip.SetTip(btn, string.IsNullOrWhiteSpace(tooltip) ? displayText : tooltip);
+    }
+
     private void UpdatePortraitLabels()
     {
         int pct = (int)Math.Round(_portraitScale.Value * 100);
@@ -2804,21 +3234,28 @@ internal sealed class MainWindow : Window
 
         string frontName = !string.IsNullOrWhiteSpace(_portraitFilePath)
             ? Path.GetFileName(_portraitFilePath)
-            : (_portraitBytes.Length > 0 ? I18n.T(_english, "已加载立绘 1", "Portrait 1 loaded") : "");
-        _skinpassFrontDropBtn.Content = string.IsNullOrEmpty(frontName)
-            ? I18n.T(_english, "未上传（请拖入立绘1）", "Empty (drop Portrait 1)")
-            : frontName;
-        bool hasBg = _bgBytes.Length > 0;
+            : (!_portraitMedia.IsEmpty ? I18n.T(_english, "已加载立绘 1", "Portrait 1 loaded") : "");
+        SetDropzoneLabel(_skinpassFrontDropBtn,
+            string.IsNullOrEmpty(frontName) ? I18n.T(_english, "点击或拖入正面立绘 / PSD", "Click or drop front portrait / PSD") : frontName,
+            string.IsNullOrEmpty(frontName) ? null : (_portraitFilePath ?? frontName));
+        SetDropzoneLabel(_importPortraitBtn,
+            string.IsNullOrEmpty(frontName) ? I18n.T(_english, "点击或拖入立绘 / PSD", "Click or drop Portrait / PSD") : frontName,
+            string.IsNullOrEmpty(frontName) ? null : (_portraitFilePath ?? frontName));
+
+        bool hasBg = !_bgMedia.IsEmpty;
         _clearBgBtn.IsVisible = _importBgBtn.IsVisible && hasBg;
         _clearPortraitBtn.IsVisible = _skinpassClearFrontBtn.IsVisible = HasActivePortrait;
         var templateId = _selectedTemplate?.Id;
-        bool hasBackImage = _backImgBytes.Length > 0;
+        bool hasBackImage = !_backImgMedia.IsEmpty;
         _clearBackImgBtn.IsVisible = SupportsBackImage(templateId) && hasBackImage;
         _clearBackImgBtn.IsEnabled = hasBackImage;
         _skinpassClearBackBtn.IsVisible = hasBackImage;
-        _importBackImgBtn.Content = hasBackImage
-            ? (_skinpassBackFileName ?? I18n.T(_english, "已加载背面立绘", "Back portrait loaded"))
-            : I18n.T(_english, "点击或拖入背面立绘", "Click or drop a back portrait");
+        string backLabel = hasBackImage
+            ? (_backImgFileName ?? I18n.T(_english, "已加载背面立绘", "Back portrait loaded"))
+            : I18n.T(_english, "点击或拖入背面立绘 / PSD", "Click or drop back portrait / PSD");
+        SetDropzoneLabel(_importBackImgBtn, backLabel, hasBackImage ? _backImgFileName : I18n.T(_english, "可选：点击或拖入背面立绘，自动裁切在背面区域内", "Optional: click or drop back portrait"));
+        SetDropzoneLabel(_skinpassImportBackBtn, backLabel, hasBackImage ? _backImgFileName : I18n.T(_english, "可选：点击或拖入背面立绘，自动裁切在背面剪影内", "Optional: click or drop back portrait (clipped inside back silhouette)"));
+
         if ((_stageSelection == StageSelection.BackPortrait && !HasBackImage) ||
             (_stageSelection == StageSelection.FrontPortrait && !HasActivePortrait))
             _stageSelection = StageSelection.None;
@@ -2826,12 +3263,10 @@ internal sealed class MainWindow : Window
         SyncOverlay();
         UpdateCutoutButtonState(_selectedTemplate);
         _skinpassClearBgBtn.IsVisible = hasBg;
-        _skinpassBgDropBtn.Content = hasBg
-            ? (_skinpassBgFileName ?? I18n.T(_english, "已加载拱形窗背景立绘", "Arch background loaded"))
-            : I18n.T(_english, "未上传（可选：拖入完整立绘 / 背景图，或直接拖入分层 PSD）", "Optional: drop full art / background or layered PSD");
-        _skinpassImportBackBtn.Content = hasBackImage
-            ? (_skinpassBackFileName ?? I18n.T(_english, "已加载背面立绘", "Back portrait loaded"))
-            : I18n.T(_english, "未上传（可选：点击或拖入背面立绘，自动裁切在背面剪影内）", "Optional: click or drop back portrait (clipped inside back silhouette)");
+        string bgLabel = hasBg
+            ? (_bgFileName ?? I18n.T(_english, "已加载拱形窗背景", "Arch background loaded"))
+            : I18n.T(_english, "点击或拖入背景图 / 分层 PSD", "Click or drop background / layered PSD");
+        SetDropzoneLabel(_skinpassBgDropBtn, bgLabel, hasBg ? _bgFileName : I18n.T(_english, "可选：拖入完整立绘 / 背景图，或分层 PSD", "Optional: drop full art / background or layered PSD"));
     }
 
     private void UpdateCutoutButtonState(TemplateDefinition? template)
@@ -2846,7 +3281,7 @@ internal sealed class MainWindow : Window
         ToolTip.SetTip(_tabCutoutBtn, tip);
         ToolTip.SetTip(_cutoutSideBtn, tip);
         ToolTip.SetTip(_skinpassCutoutBtn, tip);
-        if (!supported && _activeTab == PreviewTab.Cutout) SwitchTab(PreviewTab.Cards);
+        if (!supported && _activeTab == PreviewTab.Cutout) SwitchTabCore(PreviewTab.Cards);
     }
 
     private static bool SupportsBackImage(string? id) => StageElementPlacement.SupportsBackImage(id);
@@ -2854,10 +3289,16 @@ internal sealed class MainWindow : Window
     private static bool SupportsCustomLogo(string? id) => id is "ram" or "pass1" or "elite" or "card"
         or "nameplate" or "floppy" or "skinpass" or "hangtag";
 
-    private void ClearFrontPortrait()
+    private async Task ClearFrontPortraitAsync()
     {
-        _importRevision++;
-        _portraitBytes = [];
+        if (_activeTab == PreviewTab.Cutout)
+        {
+            if (!await ConfirmLeaveCutoutAsync())
+                return;
+            SwitchTabCore(PreviewTab.Cards);
+        }
+        _importCoordinator.InvalidateSlot(ImportSlotKind.FrontPortrait);
+        _portraitMedia = ImmutableMediaBytes.Empty;
         _portraitFilePath = null;
         _portraitAssetRev++;
         _portraitNatW = _portraitNatH = 0;
@@ -2865,6 +3306,7 @@ internal sealed class MainWindow : Window
         _stageSelection = StageSelection.None;
         ClearPortraitProxy();
         ClearDragLayers();
+        ClearBackDragLayers();
         UpdateModePillsStyle();
         UpdatePortraitLabels();
         SyncOverlay();
@@ -2886,11 +3328,16 @@ internal sealed class MainWindow : Window
         _themeBtn.Content = _lightTheme ? I18n.T(_english, "暗色", "Dark") : I18n.T(_english, "亮色", "Light");
         _libraryBtn.Content = I18n.T(_english, "自定义图库", "Library");
         _exportCfgBtn.Content = I18n.T(_english, "保存配置", "Save JSON");
+        ToolTip.SetTip(_exportCfgBtn, I18n.T(_english, "仅保存模板排版与配色参数，不包含立绘素材或本地路径", "Saves layout & color parameters only (no images or local paths)"));
         _importCfgBtn.Content = I18n.T(_english, "读取配置", "Load JSON");
+        ToolTip.SetTip(_importCfgBtn, I18n.T(_english, "恢复配置 JSON 中的参数设置，保留当前已加载素材", "Applies saved parameters while keeping currently loaded media"));
         _png.Content = I18n.T(_english, "导出 PNG", "Promo PNG");
         _psd.Content = I18n.T(_english, "导出 PSD", "Print PSD");
         _exportBoth.Content = I18n.T(_english, "一键全部导出", "Export Both");
         _importAkmtPillBtn.Content = I18n.T(_english, "+ 导入模板", "+ Import .akmt");
+        _previewRetryBtn.Content = I18n.T(_english, "重试预览", "Retry");
+        _previewRelocateBtn.Content = I18n.T(_english, "重新定位原图", "Relocate Source");
+        _previewRemovePortraitBtn.Content = I18n.T(_english, "移除立绘", "Remove Portrait");
 
         _importPortraitBtn.Content = I18n.T(_english, "点击或拖入立绘 / PSD", "Click or drop Portrait / PSD");
         _importBgBtn.Content = I18n.ImportBg(_english);
@@ -2923,8 +3370,8 @@ internal sealed class MainWindow : Window
         _pass1BarcodeSyncTheme.Content = I18n.T(_english, "跟随主题色", "Sync Theme Color");
         _alphaResetBtn.Content = I18n.T(_english, "恢复默认色阶 (175 / 1.00 / 241)", "Reset Levels (175 / 1.00 / 241)");
         _skinpassFrontTitle.Text = I18n.T(_english, "正面立绘（立绘 1）", "Front Portrait (Layer 1)");
-        _skinpassBgTitle.Text = I18n.T(_english, "拱形窗背景立绘（自动裁切在拱形内 · 可选）", "Arch Window Background (Optional)");
-        _skinpassBackTitle.Text = I18n.T(_english, "背面立绘（自动裁切在背面剪影内 · 可选）", "Back Portrait (Clipped to Silhouette · Optional)");
+        _skinpassBgTitle.Text = I18n.T(_english, "拱形窗背景（自动裁切在拱形内 · 可选）", "Arch Window Background (Optional)");
+        _skinpassBackTitle.Text = I18n.T(_english, "背面立绘（裁切在背面剪影内 · 可选）", "Back Portrait (Inside Silhouette · Optional)");
         _skinpassResetBtn.Content = I18n.T(_english, "↻ 重置位置", "↻ Reset");
         _skinpassClearBgBtn.Content = _clearBgBtn.Content = I18n.T(_english, "清除背景", "Clear Background");
         _skinpassClearFrontBtn.Content = I18n.T(_english, "清除立绘", "Clear Front Portrait");
@@ -2932,8 +3379,8 @@ internal sealed class MainWindow : Window
         _skinpassImportLogoBtn.Content = I18n.T(_english, "自定义品牌 Logo", "Custom Brand Logo");
         _skinpassCutoutBtn.Content = I18n.T(_english, "✎ 钢笔蒙版", "✎ Pen Mask");
         _skinpassHelpText.Text = I18n.T(_english,
-            "可导入分层 PSD，或分别上传正面立绘与拱形窗背景。背面立绘单独上传。",
-            "Import a layered PSD or upload the front portrait and arch background separately. Upload the back portrait independently.");
+            "正面支持单图或分层 PSD；拱形窗背景支持单图或分层 PSD（已有正面图时可选择仅换背景或双层分离）；背面立绘单独上传并自动裁切在剪影内。",
+            "Front accepts PNG/JPG/PSD. Arch background accepts image or layered PSD (prompts when front exists). Back portrait uploads independently and clips to silhouette.");
         _logoTint.Content = I18n.T(_english, "Logo 着色", "Tint Logo");
         _wmHatched.Content = I18n.T(_english, "斜线水印", "Hatched");
         _wmOutline.Content = I18n.T(_english, "描边", "Outline");
@@ -3013,12 +3460,28 @@ internal sealed class MainWindow : Window
         {
             var prevDef = _templateItems.FirstOrDefault(t => string.Equals(t.Id, _activeTemplateId, StringComparison.OrdinalIgnoreCase));
             if (prevDef is not null) _savedByTemplate[_activeTemplateId] = BuildSnapshot(prevDef);
+            _slotNamesByTemplate[_activeTemplateId] = new TemplateSlotNames(_bgFileName, _backImgFileName);
         }
-        if (templateChanged && _activeTab == PreviewTab.Cutout) SwitchTab(PreviewTab.Cards);
+        if (templateChanged && _activeTab == PreviewTab.Cutout) SwitchTabCore(PreviewTab.Cards);
         _activeTemplateId = template.Id;
+        if (templateChanged)
+        {
+            _revision++;
+            _exportGuard.OnTemplateChanged(template.Id, _revision);
+            _result = null;
+            _renderedRevision = -1;
+            _png.IsEnabled = _psd.IsEnabled = _exportBoth.IsEnabled = false;
+            _promoView.InvalidateResult(I18n.T(_english, "正在切换模板…", "Switching template…"));
+            _acrylic3DView.InvalidateResult(I18n.T(_english, "正在切换模板…", "Switching template…"));
+            _layersView.InvalidateResult(I18n.T(_english, "正在切换模板…", "Switching template…"));
+            HidePreviewErrorBanner();
+        }
         _fullQualityRevision = -1;
         _sandwichDelay.Stop();
+        _backSandwichDelay.Stop();
         ClearDragLayers();
+        ClearBackDragLayers();
+        ClearBackProxy();
         string id = template.Id;
         bool isExt = id.StartsWith("ext:", StringComparison.OrdinalIgnoreCase);
         _brandTitle.Text = _english ? template.EnglishName : template.ChineseName;
@@ -3096,11 +3559,23 @@ internal sealed class MainWindow : Window
                 : new DocumentSnapshot(template.TemplateId);
         if (templateChanged)
         {
-            _bgBytes = defaults.BackgroundBytes.ToArray();
-            _backImportRevision++;
-            _backImgBytes = defaults.BackImageBytes.ToArray();
-            _customLogoBytes = defaults.CustomLogoBytes.ToArray();
-            _skinpassBgFileName = null;
+            _importCoordinator.OnTemplateSwitched(id);
+            _promoSettings.ClearInvalidDraft();
+            _bgMedia = defaults.BackgroundAsset;
+            _backImgMedia = defaults.BackImageAsset;
+            _customLogoMedia = defaults.CustomLogoAsset;
+            // Preserve exact per-template slot display names (Item 10)!
+            if (_slotNamesByTemplate.TryGetValue(id, out var slotNames))
+            {
+                _bgFileName = _bgMedia.IsEmpty ? null : slotNames.BgName;
+                _backImgFileName = _backImgMedia.IsEmpty ? null : slotNames.BackName;
+            }
+            else
+            {
+                _bgFileName = null;
+                _backImgFileName = null;
+            }
+            _backDimensionsAssetId = 0;
         }
         if (cached is null && _logoPlacements.TryGetValue(id, out var logo) && logo is not null)
         {
@@ -3194,6 +3669,7 @@ internal sealed class MainWindow : Window
             _npLine1Color.Text = defaults.NameplateLine1?.Color ?? "";
             _npLine2Color.Text = defaults.NameplateLine2.Color ?? "";
             _nameplateHasHole = defaults.NameplateHasHole;
+            _promoSettings.SetNameplateHole(_nameplateHasHole, out _);
             _npHoleBox.IsChecked = defaults.NameplateHasHole;
             _floppyShutter.Text = defaults.FloppyShutterColor;
             _floppyFrontSigScale.Value = defaults.FloppyFrontSignature.Scale;
@@ -3259,35 +3735,59 @@ internal sealed class MainWindow : Window
     /// Non-resetting 50ms coalesced scheduling so rapid typing updates the canvas live
     /// without starving behind continuous keystrokes or flashing export buttons.
     /// </summary>
-    private void Schedule() => SchedulePreview(portraitTransform: false);
+    private void Schedule() => SchedulePreview(portraitTransform: false, backTransform: false);
 
-    private void SchedulePortraitTransform() => SchedulePreview(portraitTransform: true);
+    private void SchedulePortraitTransform() => SchedulePreview(portraitTransform: true, backTransform: false);
 
-    private void SchedulePreview(bool portraitTransform)
+    private void ScheduleBackPortraitTransform() => SchedulePreview(portraitTransform: false, backTransform: true);
+
+    private void SchedulePreview(bool portraitTransform, bool backTransform)
     {
         if (_closed || _suppressSchedule) return;
         if (portraitTransform)
         {
             SyncOverlay(force: true);
             if (_portraitProxyBmp is not null) ShowLiveDragGhost();
+            _backDragLayersCurrent = false;
+            HideLiveBackDragGhost();
+            if (HasBackImage)
+            {
+                _backSandwichDelay.Stop();
+                _backSandwichDelay.Start();
+            }
+        }
+        else if (backTransform)
+        {
+            SyncOverlay(force: true);
+            if (_backProxyBmp is not null && HasBackImage) ShowLiveBackDragGhost();
         }
         else
         {
             SyncOverlay();
             _dragLayersCurrent = false;
+            _backDragLayersCurrent = false;
             if (_dragPlacement?.TemplateId != _selectedTemplate?.Id)
                 ClearDragLayers();
+            if (!string.Equals(_backDragTemplateId, _selectedTemplate?.Id, StringComparison.OrdinalIgnoreCase))
+                ClearBackDragLayers();
             if (_dragProxyKey is { } key && key != (_portraitAssetRev, _alphaLevels.IsChecked == true,
                 (int)_alphaBlack.Value, Math.Max((int)_alphaBlack.Value + 1, (int)_alphaWhite.Value), (float)_alphaGamma.Value))
                 ClearPortraitProxy();
             HideLiveDragGhost();
+            HideLiveBackDragGhost();
             if (HasActivePortrait)
             {
                 _sandwichDelay.Stop();
                 _sandwichDelay.Start();
             }
+            if (HasBackImage)
+            {
+                _backSandwichDelay.Stop();
+                _backSandwichDelay.Start();
+            }
         }
         _revision++;
+        _exportGuard.OnDocumentEdited(_revision);
         if (_timerArmed || _busy) return;
         _timerArmed = true;
         _delay.Start();
@@ -3297,19 +3797,21 @@ internal sealed class MainWindow : Window
     {
         if (_closed || _suppressSchedule) return;
         _revision++;
+        _exportGuard.OnDocumentEdited(_revision);
         _timerArmed = false;
         _delay.Stop();
         if (_busy) return;
         _ = RefreshAsync();
     }
 
-    private DocumentSnapshot BuildSnapshot(TemplateDefinition template, bool forExport = false)
+    private DocumentSnapshot BuildSnapshot(TemplateDefinition template, bool forExport = false, PromoSettingsSnapshot? promoSettings = null)
     {
         static float F(TextBox b, float fallback = 0f) => float.TryParse(b.Text, out float v) && float.IsFinite(v) ? v : fallback;
         string brandVal = (_brandSelect.SelectedItem as ChoiceOption)?.Value ?? "brand-14";
         string facVal = (_factionSelect.SelectedItem as ChoiceOption)?.Value ?? "rhodes-default";
         string classVal = (_classSelect.SelectedItem as ChoiceOption)?.Value ?? "MEDIC";
         var logoMode = _logoMode.SelectedIndex switch { 1 => LogoMode.Image, 2 => LogoMode.Text, _ => LogoMode.Default };
+        var promoSnap = promoSettings ?? _promoSettings.Snapshot;
         var d = _templateDefaults ?? new DocumentSnapshot(template.TemplateId);
         return d with
         {
@@ -3402,18 +3904,18 @@ internal sealed class MainWindow : Window
                     string.IsNullOrWhiteSpace(_npLine1Color.Text) ? null : _npLine1Color.Text),
             NameplateLine2 = new NameplateLine(_npLine2.Text ?? "", d.NameplateLine2.X, d.NameplateLine2.Y, d.NameplateLine2.Scale,
                 string.IsNullOrWhiteSpace(_npLine2Color.Text) ? null : _npLine2Color.Text),
-            NameplateHasHole = _npHoleBox.IsChecked == true,
+            NameplateHasHole = promoSnap.NameplateHasHole,
             FloppyShutterColor = string.IsNullOrWhiteSpace(_floppyShutter.Text) ? "#a1e01a" : _floppyShutter.Text,
             FloppyFrontSignature = new ImagePlacement(F(_floppyFrontSigX), F(_floppyFrontSigY), (float)_floppyFrontSigScale.Value),
             FloppyBackSignature = new ImagePlacement(F(_floppyBackSigX), F(_floppyBackSigY), (float)_floppyBackSigScale.Value),
-            PortraitBytes = _portraitBytes,
+            PortraitAsset = _portraitMedia,
             PortraitFilePath = _portraitFilePath,
             PortraitRevision = _portraitAssetRev,
             PortraitCanvasAligned = _canvasAlignedPortraitRevision == _portraitAssetRev,
             PortraitMaxDecodeEdge = forExport ? 0 : 2560,
-            BackgroundBytes = _bgBytes,
-            BackImageBytes = _backImgBytes,
-            CustomLogoBytes = _customLogoBytes,
+            BackgroundAsset = _bgMedia,
+            BackImageAsset = _backImgMedia,
+            CustomLogoAsset = _customLogoMedia,
             PortraitMask = _portraitMask,
             PortraitScale = (float)_portraitScale.Value,
             PortraitScaleX = _portraitScaleX,
@@ -3431,14 +3933,35 @@ internal sealed class MainWindow : Window
             BackImageX = F(_backImgX),
             BackImageY = F(_backImgY),
             BackImageOpacity = (float)_backImgOpacity.Value,
-            PromoBgColor = _promoBgColor,
-            Pass2BgOpacity = _pass2BgOpacity
+            PromoBgColor = promoSnap.BgColor,
+            Pass2BgOpacity = promoSnap.Pass2BgOpacity
         };
+    }
+
+    private void ShowPreviewErrorBanner(string errorMessage, bool isPortraitSourceError)
+    {
+        _lastPreviewErrorIsPortraitSource = isPortraitSourceError;
+        _previewErrorText.Text = I18n.T(_english,
+            $"预览已过期（渲染失败）：{errorMessage}",
+            $"Preview stale (render failed): {errorMessage}");
+        _previewRelocateBtn.IsVisible = isPortraitSourceError;
+        _previewRemovePortraitBtn.IsVisible = isPortraitSourceError && HasActivePortrait;
+        _previewErrorBanner.IsVisible = true;
+        _frontCardBorder.Opacity = 0.45;
+        _backCardBorder.Opacity = 0.45;
+    }
+
+    private void HidePreviewErrorBanner()
+    {
+        _lastPreviewErrorIsPortraitSource = false;
+        _previewErrorBanner.IsVisible = false;
+        _frontCardBorder.Opacity = 1.0;
+        _backCardBorder.Opacity = 1.0;
     }
 
     private async Task RefreshAsync()
     {
-        if (_closed || _busy || (IsPortraitGesture && _dragLayersCurrent) || _selectedTemplate is not { } template) return;
+        if (_closed || _busy || (IsPortraitGesture && _dragLayersCurrent) || (IsBackPortraitGesture && _backDragLayersCurrent) || _selectedTemplate is not { } template) return;
         _busy = true;
         int revision = _revision;
         bool needFull = _activeTab is PreviewTab.Promo or PreviewTab.Acrylic3D or PreviewTab.Layers;
@@ -3455,45 +3978,53 @@ internal sealed class MainWindow : Window
             if ((revision != _revision && !currentDragFrame) || !ReferenceEquals(template, _selectedTemplate))
                 return;
 
+            bool fullQuality = needFull || result.Layers.Count > 0;
+            if (!_exportGuard.TryAcceptRenderSuccess(template.Id, revision, fullQuality, result.PortraitSourceStamp))
+                return;
+
+            HidePreviewErrorBanner();
             _stageLogos = result.StageLogos;
             if (_stageSelection == StageSelection.Logo && GetLogoGeometry(_logoOnBack) is null)
                 _stageSelection = StageSelection.None;
             UpdateModePillsStyle();
-            WriteOrReplaceStageBitmap(ref _bitmap, result.Preview);
+            WriteOrReplaceStageBitmap(ref _bitmap, result.Preview, _frontStage);
             if (result.BackPreview is { } back)
             {
-                WriteOrReplaceBitmap(ref _backBitmap, back, _back);
+                WriteOrReplaceStageBitmap(ref _backBitmap, back, _backStage);
                 _backFrame.IsVisible = true;
             }
             else
             {
                 var oldBack = _backBitmap;
                 _backBitmap = null;
-                _back.Source = null;
+                _backStage.SetBaseBitmap(null);
                 _backFrame.IsVisible = false;
                 oldBack?.Dispose();
             }
             if (_activeHandle == TransformHandle.None && revision == _revision)
+            {
                 HideLiveDragGhost();
+                HideLiveBackDragGhost();
+            }
             UpdateCardFitSize();
             SyncOverlay(force: true);
 
             _result = result;
             _renderedRevision = revision;
-            if (needFull || result.Layers.Count > 0)
+            if (fullQuality)
                 _fullQualityRevision = revision;
-            bool canExport = result.Diagnostic is null;
+            bool canExport = result.Diagnostic is null && !_exportGuard.IsExportBlocked(out _);
             _png.IsEnabled = _psd.IsEnabled = _exportBoth.IsEnabled = canExport;
             string suffix = extPkg is null ? "" : "  ·  .akmt";
             SetStatus(en => $"{(en ? template.EnglishName : template.ChineseName)}  ·  {template.Width} × {template.Height} px  ·  {template.Dpi} DPI{suffix}");
 
             // Keep active inline tab live-updated!
             if (_activeTab == PreviewTab.Promo)
-                _promoView.SetSource(snapshot, result, extPkg, _promoBgColor, _pass2BgOpacity, _npHoleBox.IsChecked == true);
+                _promoView.SetSource(snapshot, result, extPkg, _promoBgColor, _pass2BgOpacity, _npHoleBox.IsChecked == true, revision);
             else if (_activeTab == PreviewTab.Acrylic3D)
-                _acrylic3DView.SetSource(result, _assets, GetActive3DThemeColor(), _npHoleBox.IsChecked == true);
+                _acrylic3DView.SetSource(result, _assets, GetActive3DThemeColor(), _npHoleBox.IsChecked == true, resetCamera: false, mainRevision: revision);
             else if (_activeTab == PreviewTab.Layers)
-                _layersView.SetResult(result);
+                _layersView.SetResult(result, revision);
 
             // Lazily warm up drag proxy/sandwich ONLY outside _busy so typing never stalls!
             if (snapshot.HasPortrait && (!_dragLayersCurrent || _portraitProxyBmp is null) && !_sandwichBusy)
@@ -3501,14 +4032,31 @@ internal sealed class MainWindow : Window
                 _sandwichDelay.Stop();
                 _sandwichDelay.Start();
             }
+            if (SupportsBackImage(template.Id) && !snapshot.BackImageAsset.IsEmpty
+                && (!_backDragLayersCurrent || _backProxyBmp is null) && !_backSandwichBusy)
+            {
+                _backSandwichDelay.Stop();
+                _backSandwichDelay.Start();
+            }
         }
         catch (Exception ex)
         {
-            if (!_closed && revision == _revision)
+            if (!_closed && ReferenceEquals(template, _selectedTemplate))
             {
-                HideLiveDragGhost();
-                string msg = ex.GetBaseException().Message;
-                SetStatus(en => I18n.T(en, $"预览失败：{msg}", $"Preview failed: {msg}"));
+                var baseEx = ex.GetBaseException();
+                string msg = baseEx.Message;
+                if (_exportGuard.TryAcceptRenderFailure(template.Id, revision, msg))
+                {
+                    HideLiveDragGhost();
+                    HideLiveBackDragGhost();
+                    _png.IsEnabled = _psd.IsEnabled = _exportBoth.IsEnabled = false;
+                    string subMsg = I18n.T(_english, $"当前预览失败，无法导出：{msg}", $"Preview failed, export blocked: {msg}");
+                    _promoView.InvalidateResult(subMsg);
+                    _acrylic3DView.InvalidateResult(subMsg);
+                    _layersView.InvalidateResult(subMsg);
+                    ShowPreviewErrorBanner(msg, baseEx is PortraitSourceException);
+                    SetStatus(en => I18n.T(en, $"预览失败：{msg}", $"Preview failed: {msg}"));
+                }
             }
         }
         finally
@@ -3522,11 +4070,13 @@ internal sealed class MainWindow : Window
         }
     }
 
-    private async Task HandleDroppedFileAsync(string path)
+    private async Task HandleDroppedFileAsync(string path, SlotImportTicket? preReservedTicket = null)
     {
         string ext = Path.GetExtension(path).ToLowerInvariant();
         if (ext is ".akmt" or ".zip")
         {
+            if (_activeTab == PreviewTab.Cutout && !await ConfirmLeaveCutoutAsync())
+                return;
             try
             {
                 var pkg = _akmtStore.ImportPackage(path, _paths);
@@ -3543,33 +4093,56 @@ internal sealed class MainWindow : Window
             }
             return;
         }
-        if (ext == ".psd") { await LoadPsdPortraitAsync(path); return; }
+        if (ext == ".psd")
+        {
+            var ticket = preReservedTicket ?? _importCoordinator.BeginRequest(ImportSlotKind.FrontPortrait);
+            if (_activeTab == PreviewTab.Cutout)
+            {
+                if (!await ConfirmLeaveCutoutAsync()) return;
+                if (_closed || !_importCoordinator.IsRequestCurrent(ticket)) return;
+                SwitchTabCore(PreviewTab.Cards);
+            }
+            await LoadPsdPortraitAsync(path, ticket);
+            return;
+        }
         if (ext is ".png" or ".jpg" or ".jpeg" or ".webp")
         {
-            int myRev = ++_importRevision;
+            var ticket = preReservedTicket ?? _importCoordinator.BeginRequest(ImportSlotKind.FrontPortrait);
+            if (_activeTab == PreviewTab.Cutout)
+            {
+                if (!await ConfirmLeaveCutoutAsync()) return;
+                if (_closed || !_importCoordinator.IsRequestCurrent(ticket)) return;
+                SwitchTabCore(PreviewTab.Cards);
+            }
             try
             {
                 int natW = 0, natH = 0;
                 await Task.Run(() =>
                 {
-                    using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65536);
-                    using var probe = global::SkiaSharp.SKCodec.Create(fs);
-                    if (probe is null || probe.Info.Width <= 0 || probe.Info.Height <= 0)
-                        throw new InvalidDataException("Image header could not be decoded.");
-                    natW = probe.Info.Width;
-                    natH = probe.Info.Height;
+                    var (fs, _) = PortraitSourceValidator.OpenAndStampReadableFile(path);
+                    using (fs)
+                    {
+                        using var probe = global::SkiaSharp.SKCodec.Create(fs);
+                        if (probe is null || probe.Info.Width <= 0 || probe.Info.Height <= 0)
+                            throw new InvalidDataException("Image header could not be decoded.");
+                        natW = probe.Info.Width;
+                        natH = probe.Info.Height;
+                    }
                 });
-                if (_closed || myRev != _importRevision) return;
+                if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || _activeTab == PreviewTab.Cutout) return;
 
                 // Commit only after full probe succeeds so failed imports never wipe the active portrait!
+                _importCoordinator.CommitFrontChange();
                 _portraitAssetRev++;
-                _portraitBytes = [];
+                _portraitMedia = ImmutableMediaBytes.Empty;
                 _portraitFilePath = path;
                 _portraitNatW = natW;
                 _portraitNatH = natH;
                 _portraitMask = null;
                 _stageSelection = StageSelection.FrontPortrait;
                 ClearPortraitProxy();
+                ClearDragLayers();
+                ClearBackDragLayers();
                 string fn = Path.GetFileName(path);
                 UpdateModePillsStyle();
                 UpdatePortraitLabels();
@@ -3579,7 +4152,7 @@ internal sealed class MainWindow : Window
             }
             catch (Exception ex)
             {
-                if (!_closed && myRev == _importRevision)
+                if (!_closed && _importCoordinator.IsRequestCurrent(ticket) && _activeTab != PreviewTab.Cutout)
                 {
                     string msg = ex.GetBaseException().Message;
                     SetStatus(en => I18n.T(en, $"立绘导入失败：{msg}", $"Portrait import failed: {msg}"));
@@ -3590,119 +4163,310 @@ internal sealed class MainWindow : Window
 
     private async Task PickBgOrPsdAsync()
     {
-        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        var ticket = _importCoordinator.BeginRequest(ImportSlotKind.Background);
+        try
         {
-            Title = I18n.T(_english, "选择拱形窗背景立绘 / 分层 PSD", "Pick Arch Background / Layered PSD"),
-            AllowMultiple = false,
-            FileTypeFilter = [new FilePickerFileType("Image / PSD") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.psd"] }]
-        });
-        var path = files.FirstOrDefault()?.TryGetLocalPath();
-        if (!string.IsNullOrWhiteSpace(path)) await HandleDroppedBgOrPsdAsync(path);
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = I18n.T(_english, "选择拱形窗背景立绘 / 分层 PSD", "Pick Arch Background / Layered PSD"),
+                AllowMultiple = false,
+                FileTypeFilter = [new FilePickerFileType("Image / PSD") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.psd"] }]
+            });
+            if (_closed || !_importCoordinator.IsRequestCurrent(ticket)) return;
+            var path = files.FirstOrDefault()?.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(path)) await HandleDroppedBgOrPsdAsync(path, ticket);
+        }
+        catch (Exception ex)
+        {
+            if (!_closed && _importCoordinator.IsRequestCurrent(ticket))
+            {
+                string msg = ex.GetBaseException().Message;
+                SetStatus(en => I18n.T(en, $"背景选择失败：{msg}", $"Background picker failed: {msg}"));
+            }
+        }
     }
 
-    private async Task HandleDroppedBgOrPsdAsync(string path)
+    private async Task HandleDroppedBgOrPsdAsync(string path, SlotImportTicket? preReservedTicket = null)
     {
+        var template = _selectedTemplate;
+        if (template is null) return;
+        string templateId = template.Id;
+        var ticket = preReservedTicket ?? _importCoordinator.BeginRequest(ImportSlotKind.Background);
         string ext = Path.GetExtension(path).ToLowerInvariant();
         if (ext == ".psd")
         {
-            await LoadPsdPortraitAsync(path);
+            // Item 17: When a front portrait already exists, explicitly let user choose BG-only vs Split Front+BG vs Cancel!
+            if (HasActivePortrait)
+            {
+                int choice = await ShowChoiceDialogAsync(
+                    I18n.T(_english, "从背景入口导入 PSD", "Import PSD via Background Slot"),
+                    I18n.T(_english, "当前已加载正面立绘。请选择如何处理这份 PSD 文件：",
+                        "A front portrait is already loaded. Choose how to import this PSD:"),
+                    I18n.T(_english, "仅替换拱形窗背景（保留正面）", "Replace Background Only"),
+                    I18n.T(_english, "分离导入正面 + 背景（替换当前立绘）", "Split Front + Background"),
+                    I18n.T(_english, "取消", "Cancel"));
+                if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || choice == 2 || choice < 0) return;
+                if (choice == 0)
+                {
+                    await LoadFlattenedPsdBackgroundAsync(path, templateId, ticket);
+                    return;
+                }
+            }
+            // Item 16: Before splitting PSD into Front+BG, verify NO newer front portrait committed while picker/dialog waited!
+            if (_closed || !_importCoordinator.CanCommitBackgroundPsdSplit(ticket))
+                return;
+            if (_activeTab == PreviewTab.Cutout)
+            {
+                if (!await ConfirmLeaveCutoutAsync()) return;
+                if (_closed || !_importCoordinator.CanCommitBackgroundPsdSplit(ticket)) return;
+                SwitchTabCore(PreviewTab.Cards);
+            }
+            var frontTicket = _importCoordinator.BeginRequest(ImportSlotKind.FrontPortrait);
+            await LoadPsdPortraitAsync(path, frontTicket, ticket);
             return;
         }
         if (ext is ".png" or ".jpg" or ".jpeg" or ".webp")
         {
             try
             {
-                _bgBytes = await File.ReadAllBytesAsync(path);
-                _skinpassBgFileName = Path.GetFileName(path);
+                var media = await Task.Run(() =>
+                {
+                    var loaded = ImmutableMediaBytes.FromFile(path);
+                    using var ms = loaded.OpenReadStream();
+                    using var codec = SkiaSharp.SKCodec.Create(ms);
+                    if (codec is null || codec.Info.Width <= 0 || codec.Info.Height <= 0)
+                        throw new InvalidDataException("Invalid background image.");
+                    return loaded;
+                });
+                if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || !string.Equals(_selectedTemplate?.Id, templateId, StringComparison.OrdinalIgnoreCase))
+                    return;
+                _bgMedia = media;
+                _bgFileName = Path.GetFileName(path);
+                ClearDragLayers();
                 UpdatePortraitLabels();
-                SetStatus(en => I18n.T(en, $"已加载拱形窗背景：{_skinpassBgFileName}", $"Loaded arch background: {_skinpassBgFileName}"));
+                SetStatus(en => I18n.T(en, $"已加载拱形窗背景：{_bgFileName}", $"Loaded arch background: {_bgFileName}"));
                 Schedule();
             }
             catch (Exception ex)
             {
+                if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || !string.Equals(_selectedTemplate?.Id, templateId, StringComparison.OrdinalIgnoreCase))
+                    return;
                 string msg = ex.GetBaseException().Message;
                 SetStatus(en => I18n.T(en, $"背景导入失败：{msg}", $"Background import failed: {msg}"));
             }
         }
     }
 
-    private async Task PickPortraitOrPsdAsync()
+    private async Task LoadFlattenedPsdBackgroundAsync(string path, string templateId, SlotImportTicket ticket)
     {
-        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        try
         {
-            Title = I18n.ImportPortrait(_english),
-            AllowMultiple = false,
-            FileTypeFilter = [new FilePickerFileType("Image / PSD") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.psd"] }]
-        });
-        var path = files.FirstOrDefault()?.TryGetLocalPath();
-        if (!string.IsNullOrWhiteSpace(path)) await HandleDroppedFileAsync(path);
+            SetStatus(en => I18n.T(en, "正在解析 PSD 作为背景图…", "Parsing PSD for background…"));
+            var media = await Task.Run(() =>
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, bufferSize: 65536);
+                var flat = PsdReader.ReadFlattened(fs);
+                using var ms = new MemoryStream();
+                PngExport.Write(ms, flat, 300);
+                ms.Position = 0;
+                return ImmutableMediaBytes.FromStream(ms);
+            });
+            if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || !string.Equals(_selectedTemplate?.Id, templateId, StringComparison.OrdinalIgnoreCase))
+                return;
+            _bgMedia = media;
+            _bgFileName = Path.GetFileName(path);
+            ClearDragLayers();
+            UpdatePortraitLabels();
+            SetStatus(en => I18n.T(en, $"已仅替换背景图：{_bgFileName}（已保留当前正面立绘）", $"Replaced background only: {_bgFileName} (front preserved)"));
+            Schedule();
+        }
+        catch (Exception ex)
+        {
+            if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || !string.Equals(_selectedTemplate?.Id, templateId, StringComparison.OrdinalIgnoreCase))
+                return;
+            string msg = ex.GetBaseException().Message;
+            SetStatus(en => I18n.T(en, $"背景 PSD 解析失败：{msg}", $"Background PSD parse failed: {msg}"));
+        }
     }
 
-    private async Task PickImageAsync(Action<byte[]> assign, Func<bool, string> title, Func<bool, string, string> status,
+    private async Task PickPortraitOrPsdAsync()
+    {
+        // BeginRequest only advances async request sequence, NOT CommittedFrontVersion — so pressing Esc
+        // to cancel this picker never invalidates an active Cutout Studio session or draft (Item 01 / 19).
+        var ticket = _importCoordinator.BeginRequest(ImportSlotKind.FrontPortrait);
+        try
+        {
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = I18n.ImportPortrait(_english),
+                AllowMultiple = false,
+                FileTypeFilter = [new FilePickerFileType("Image / PSD") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.psd"] }]
+            });
+            if (_closed || !_importCoordinator.IsRequestCurrent(ticket)) return;
+            var path = files.FirstOrDefault()?.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(path)) await HandleDroppedFileAsync(path, ticket);
+        }
+        catch (Exception ex)
+        {
+            if (!_closed && _importCoordinator.IsRequestCurrent(ticket))
+            {
+                string msg = ex.GetBaseException().Message;
+                SetStatus(en => I18n.T(en, $"立绘选择失败：{msg}", $"Portrait picker failed: {msg}"));
+            }
+        }
+    }
+
+    private async Task PickImageAsync(ImportSlotKind slot, Action<ImmutableMediaBytes, string> assign, Func<bool, string> title, Func<bool, string, string> status,
         bool allowSvg = false)
     {
         var templateId = _selectedTemplate?.Id;
-        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        var ticket = _importCoordinator.BeginRequest(slot);
+        try
         {
-            Title = title(_english),
-            AllowMultiple = false,
-            FileTypeFilter = [new FilePickerFileType("Image") { Patterns = allowSvg
-                ? ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.svg"] : ["*.png", "*.jpg", "*.jpeg", "*.webp"] }]
-        });
-        var path = files.FirstOrDefault()?.TryGetLocalPath();
-        if (string.IsNullOrWhiteSpace(path)) return;
-        var bytes = await File.ReadAllBytesAsync(path);
-        if (_closed || templateId != _selectedTemplate?.Id) return;
-        assign(bytes);
-        UpdatePortraitLabels();
-        string fn = Path.GetFileName(path);
-        SetStatus(en => status(en, fn));
-        Schedule();
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = title(_english),
+                AllowMultiple = false,
+                FileTypeFilter = [new FilePickerFileType("Image") { Patterns = allowSvg
+                    ? ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.svg"] : ["*.png", "*.jpg", "*.jpeg", "*.webp"] }]
+            });
+            if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || templateId != _selectedTemplate?.Id) return;
+            var path = files.FirstOrDefault()?.TryGetLocalPath();
+            if (string.IsNullOrWhiteSpace(path)) return;
+            var media = await Task.Run(() =>
+            {
+                var loaded = ImmutableMediaBytes.FromFile(path);
+                if (!allowSvg || !path.EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
+                {
+                    using var ms = loaded.OpenReadStream();
+                    using var codec = SkiaSharp.SKCodec.Create(ms);
+                    if (codec is null || codec.Info.Width <= 0 || codec.Info.Height <= 0)
+                        throw new InvalidDataException("Invalid image file.");
+                }
+                return loaded;
+            });
+            if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || templateId != _selectedTemplate?.Id) return;
+            string fn = Path.GetFileName(path);
+            assign(media, fn);
+            UpdatePortraitLabels();
+            SetStatus(en => status(en, fn));
+            Schedule();
+        }
+        catch (Exception ex)
+        {
+            if (!_closed && _importCoordinator.IsRequestCurrent(ticket) && templateId == _selectedTemplate?.Id)
+            {
+                string msg = ex.GetBaseException().Message;
+                SetStatus(en => I18n.T(en, $"图片加载失败：{msg}", $"Image load failed: {msg}"));
+            }
+        }
     }
 
-    private async Task LoadPsdPortraitAsync(string path)
+    private async Task LoadPsdPortraitAsync(string path, SlotImportTicket? preReservedFrontTicket = null, SlotImportTicket? preReservedBgTicket = null)
     {
-        int myRev = ++_importRevision;
+        var templateId = _selectedTemplate?.Id;
+        var frontTicket = preReservedFrontTicket ?? _importCoordinator.BeginRequest(ImportSlotKind.FrontPortrait);
+        var bgTicket = preReservedBgTicket ?? _importCoordinator.BeginRequest(ImportSlotKind.Background);
+        bool StillCurrent() => !_closed && _importCoordinator.IsRequestCurrent(frontTicket)
+            && templateId == _selectedTemplate?.Id && _activeTab != PreviewTab.Cutout;
         try
         {
             SetStatus(en => I18n.T(en, "正在解析分层 PSD…", "Parsing layered PSD…"));
-            var split = await Task.Run(() =>
+            var (doc, split) = await Task.Run(() =>
             {
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                return PsdReader.SplitE2(fs);
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, bufferSize: 65536);
+                var d = PsdReader.Read(fs);
+                return (d, PsdReader.SplitE2(d));
             });
-            if (_closed || myRev != _importRevision) return;
+            if (!StillCurrent()) return;
             if (split.LayerCount == 0 || (split.Portrait is null && split.Background is null))
             {
                 SetStatus(en => I18n.T(en, "PSD 中未找到可用图层，未修改当前立绘。", "No usable layers found in PSD."));
                 return;
             }
-            _portraitMask = null; _portraitBytes = []; _portraitFilePath = null; _portraitAssetRev++; _bgBytes = []; _portraitNatW = _portraitNatH = 0;
+
+            // Item 04: If PSD has >=3 visible layers with unknown/ambiguous naming or hidden print character, let user pick layers with preview!
+            if (split.IsAmbiguous)
+            {
+                var selection = await ShowPsdLayerPickerAsync(doc, split.PortraitLayerName, split.Recognition);
+                if (selection is null)
+                {
+                    if (StillCurrent())
+                        SetStatus(en => I18n.T(en, "已取消 PSD 导入，保留原有素材。", "Cancelled PSD import; existing assets preserved."));
+                    return;
+                }
+                if (!StillCurrent()) return;
+                var (pIdx, bgIndices) = selection.Value;
+                split = await Task.Run(() => PsdReader.SplitE2(doc, pIdx, bgIndices));
+                if (!StillCurrent()) return;
+            }
+
+            // Item 18: Encode both portrait & background PNGs completely on background thread!
+            SetStatus(en => I18n.T(en, "正在编码 PSD 分离图层…", "Encoding split PSD layers…"));
+            var encoded = await Task.Run(() =>
+            {
+                var pMedia = split.Portrait is not null
+                    ? EncodeRgbaToImmutablePng(split.Portrait, 300)
+                    : ImmutableMediaBytes.Empty;
+                var bMedia = split.Background is not null
+                    ? EncodeRgbaToImmutablePng(split.Background, 300)
+                    : ImmutableMediaBytes.Empty;
+                return (Portrait: pMedia, Background: bMedia,
+                    NatW: split.Portrait?.Width ?? 0, NatH: split.Portrait?.Height ?? 0);
+            });
+            if (!StillCurrent()) return;
+
+            // Commit atomically ONLY after decode + encode succeed!
+            _importCoordinator.CommitFrontChange();
+            _portraitMask = null;
+            _portraitMedia = encoded.Portrait;
+            _portraitFilePath = null;
+            _portraitAssetRev++;
+            _portraitNatW = encoded.NatW;
+            _portraitNatH = encoded.NatH;
+            if (_importCoordinator.IsRequestCurrent(bgTicket))
+            {
+                _bgMedia = encoded.Background;
+                _bgFileName = !encoded.Background.IsEmpty ? Path.GetFileName(path) : null;
+            }
+            if (!encoded.Portrait.IsEmpty)
+                _stageSelection = StageSelection.FrontPortrait;
             ClearPortraitProxy();
             ClearDragLayers();
-            if (split.Portrait is not null)
-            {
-                _portraitNatW = split.Portrait.Width;
-                _portraitNatH = split.Portrait.Height;
-                using var ms = new MemoryStream();
-                PngExport.Write(ms, split.Portrait, 300);
-                _portraitBytes = ms.ToArray();
-                _stageSelection = StageSelection.FrontPortrait;
-            }
-            if (split.Background is not null) { using var ms = new MemoryStream(); PngExport.Write(ms, split.Background, 300); _bgBytes = ms.ToArray(); _skinpassBgFileName = Path.GetFileName(path); }
-            else _skinpassBgFileName = null;
-            int lc = split.LayerCount; string? subj = split.PortraitLayerName;
+            ClearBackDragLayers();
+            int lc = split.LayerCount;
+            string? subj = split.PortraitLayerName;
+            var recognition = split.Recognition;
             UpdatePortraitLabels();
-            SetStatus(en => I18n.T(en, $"PSD 分离完成（共 {lc} 层，主体：{subj ?? "无"}）", $"PSD split complete ({lc} layers, subject: {subj ?? "none"})"));
+            if (recognition == PsdSplitRecognition.TerraForgePrintPsd)
+            {
+                SetStatus(en => I18n.T(en,
+                    $"已识别印刷 PSD（{lc} 层），提取「{subj ?? "人物层"}」（不含背面/文字；印刷 PSD 无法反推原始排版参数）",
+                    $"Print PSD recognized ({lc} layers), extracted '{subj ?? "Character"}' (back/text excluded; layout params cannot be reverse-engineered)"));
+            }
+            else
+            {
+                SetStatus(en => I18n.T(en,
+                    $"PSD 分离完成（共 {lc} 层，主体：{subj ?? "无"}）",
+                    $"PSD split complete ({lc} layers, subject: {subj ?? "none"})"));
+            }
             Schedule();
         }
         catch (Exception ex)
         {
-            if (!_closed && myRev == _importRevision)
+            if (StillCurrent())
             {
                 string msg = ex.GetBaseException().Message;
                 SetStatus(en => I18n.T(en, $"PSD 解析失败：{msg}", $"PSD parse failed: {msg}"));
             }
+        }
+
+        static ImmutableMediaBytes EncodeRgbaToImmutablePng(RgbaBuffer buf, int dpi)
+        {
+            using var ms = new MemoryStream();
+            PngExport.Write(ms, buf, dpi);
+            ms.Position = 0;
+            return ImmutableMediaBytes.FromStream(ms);
         }
     }
 
@@ -3757,8 +4521,11 @@ internal sealed class MainWindow : Window
                 _logoPlacements[id] = new(ReadOffset(brand ? _brandX : _logoX), ReadOffset(brand ? _brandY : _logoY),
                     (float)(brand ? _brandScale : _logoScale).Value);
             }
-            File.WriteAllText(PrefsPath, JsonSerializer.Serialize(new UiPrefs(_english, id, _promoBgColor, _nameplateHasHole,
-                _pass2BgOpacity, _lightTheme, _logoPlacements)));
+            var promoSnap = _promoSettings.Snapshot;
+            _promoBgColor = promoSnap.BgColor;
+            _pass2BgOpacity = promoSnap.Pass2BgOpacity;
+            File.WriteAllText(PrefsPath, JsonSerializer.Serialize(new UiPrefs(_english, id, promoSnap.BgColor, _nameplateHasHole,
+                promoSnap.Pass2BgOpacity, _lightTheme, _logoPlacements)));
         }
         catch { }
 
@@ -3778,14 +4545,107 @@ internal sealed class MainWindow : Window
         return new string(templateId.Select(c => invalid.Contains(c) ? '_' : c).ToArray());
     }
 
+    private async Task<bool> RelocatePortraitSourceAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = I18n.T(_english, "重新定位原图文件", "Relocate Missing Portrait Source"),
+            AllowMultiple = false,
+            FileTypeFilter = [new FilePickerFileType("Image") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp"] }]
+        });
+        string? newPath = files.FirstOrDefault()?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(newPath)) return false;
+        await HandleDroppedFileAsync(newPath);
+        return string.Equals(_portraitFilePath, newPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<bool> HandlePortraitSourceErrorForExportAsync(PortraitSourceException ex)
+    {
+        int choice = await ShowChoiceDialogAsync(
+            I18n.T(_english, "原图素材不可用，已阻止导出", "Portrait Source Unavailable — Export Blocked"),
+            I18n.T(_english,
+                $"无法读取原图文件（{ex.Message}）。为防止导出空白人物层，请选择重新定位原图或明确移除当前立绘：",
+                $"Cannot read portrait source ({ex.Message}). Export was blocked to prevent a blank character layer:"),
+            I18n.T(_english, "重新定位原图", "Relocate Source"),
+            I18n.T(_english, "移除立绘（留空导出）", "Remove Portrait"),
+            I18n.T(_english, "取消导出", "Cancel"));
+        if (choice == 0)
+            return await RelocatePortraitSourceAsync();
+        if (choice == 1)
+        {
+            await ClearFrontPortraitAsync();
+            return true;
+        }
+        return false;
+    }
+
+    private async Task<(TemplateDefinition Template, int Revision, DocumentSnapshot Snapshot, AkmtTemplatePackage? ExtPkg, int PromoVersion)?> PrepareExportContextAsync(bool requiresPromoSettings)
+    {
+        var target = _selectedTemplate;
+        if (target is null) return null;
+
+        if (requiresPromoSettings && _promoSettings.HasInvalidBgDraft)
+        {
+            SetStatus(en => I18n.T(en, "宣传拼版背景色无效（请输入有效 #RRGGBB），已阻止导出。", "Promo background color is invalid (#RRGGBB); export blocked."));
+            return null;
+        }
+
+        if (_exportGuard.IsExportBlocked(out var blockReason))
+        {
+            if (_lastPreviewErrorIsPortraitSource && !string.IsNullOrWhiteSpace(_portraitFilePath))
+            {
+                var synthetic = new PortraitSourceException(_portraitFilePath, PortraitSourceFailureReason.Missing, blockReason ?? "Missing source");
+                if (!await HandlePortraitSourceErrorForExportAsync(synthetic))
+                    return null;
+                target = _selectedTemplate;
+                if (target is null) return null;
+            }
+            else
+            {
+                SetStatus(en => I18n.T(en, $"导出已阻止：{blockReason}", $"Export blocked: {blockReason}"));
+                return null;
+            }
+        }
+
+        int targetRev = _revision;
+        var promo = _promoSettings.Snapshot;
+        var doc = BuildSnapshot(target, forExport: true, promoSettings: promo);
+        try
+        {
+            await Task.Run(() => PortraitSourceValidator.ValidateSnapshotSource(doc, requireFullContentHash: true));
+        }
+        catch (PortraitSourceException pex)
+        {
+            if (!await HandlePortraitSourceErrorForExportAsync(pex))
+                return null;
+            target = _selectedTemplate;
+            if (target is null) return null;
+            targetRev = _revision;
+            promo = _promoSettings.Snapshot;
+            doc = BuildSnapshot(target, forExport: true, promoSettings: promo);
+            await Task.Run(() => PortraitSourceValidator.ValidateSnapshotSource(doc, requireFullContentHash: true));
+        }
+        if (_closed || !_exportGuard.CanCommitMainExport(target.Id, targetRev)
+            || (requiresPromoSettings && !_promoSettings.CanCommitExport(promo.Version)))
+        {
+            SetStatus(en => I18n.T(en, "导出准备期间模板或参数已变更，请重试导出。", "Template or edits changed during export validation; please retry."));
+            return null;
+        }
+
+        var extPkg = target.Id.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) ? _akmtStore.TryGet(target.Id) : null;
+        return (target, targetRev, doc, extPkg, promo.Version);
+    }
+
     private async Task SaveBothAsync()
     {
         if (_exporting) return;
-        var result = _result;
-        if (result is null || result.Diagnostic is not null) return;
         _exporting = true;
         try
         {
+            var ctx = await PrepareExportContextAsync(requiresPromoSettings: true);
+            if (ctx is not { } exportCtx) return;
+            var (template, targetRev, doc, extPkg, targetPromoVer) = exportCtx;
+
             var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
             {
                 Title = I18n.T(_english, "选择导出文件夹（同时生成宣传 PNG 与分层 PSD）", "Select Output Folder (PNG + PSD)"),
@@ -3793,26 +4653,92 @@ internal sealed class MainWindow : Window
             });
             string? dir = folders.FirstOrDefault()?.TryGetLocalPath();
             if (string.IsNullOrWhiteSpace(dir)) return;
-            var doc = BuildSnapshot(result.Template, forExport: true);
-            var extPkg = result.Template.Id.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) ? _akmtStore.TryGet(result.Template.Id) : null;
-            string stem = SafeFileStem(result.Template.Id);
-            string pngPath = Path.Combine(dir, $"{stem}-promo.png");
-            string psdPath = Path.Combine(dir, $"{stem}.psd");
-            bool needFreshExport = _fullQualityRevision != _revision || result.Layers.Count == 0 || _portraitNatW > 2560 || _portraitNatH > 2560;
+
+            bool IsExportStillCurrent() => !_closed && !_exportGuard.IsExportBlocked(out _)
+                && _selectedTemplate?.Id == template.Id && _revision == targetRev
+                && _promoSettings.CanCommitExport(targetPromoVer);
+
+            // Re-verify template/revision/guard after picker returns (Item 15)
+            if (!IsExportStillCurrent())
+            {
+                SetStatus(en => I18n.T(en, "选择目录期间模板、参数或源图状态已变更，已取消旧任务导出，请重新导出。", "Template, edits, or source state changed during folder selection; export cancelled."));
+                return;
+            }
+
+            string stem = SafeFileStem(template.Id);
+            var plan = PairedExportWriter.Plan(dir, stem);
+            PairedExportConflictAction conflictAction = PairedExportConflictAction.UseNumbered;
+            if (plan.HasConflict)
+            {
+                string existing = string.Join(" / ", new[]
+                {
+                    plan.PngExists ? Path.GetFileName(plan.PngPath) : null,
+                    plan.PsdExists ? Path.GetFileName(plan.PsdPath) : null
+                }.Where(s => s is not null));
+                int choice = await ShowChoiceDialogAsync(
+                    I18n.T(_english, "目标文件夹存在同名文件", "Existing Files Detected"),
+                    I18n.T(_english,
+                        $"目标文件夹中已存在：{existing}\n默认保留原文件并成对保存为 {Path.GetFileName(plan.NumberedPngPath)} 与 {Path.GetFileName(plan.NumberedPsdPath)}。",
+                        $"Already exists: {existing}\nBy default existing files are kept and saved as {Path.GetFileName(plan.NumberedPngPath)} & {Path.GetFileName(plan.NumberedPsdPath)}."),
+                    I18n.T(_english, "保留原件并使用新编号", "Keep Existing (Numbered)"),
+                    I18n.T(_english, "覆盖原文件", "Overwrite Existing"),
+                    I18n.T(_english, "取消", "Cancel"));
+                if (choice == 2 || choice < 0) return;
+                if (!IsExportStillCurrent())
+                {
+                    SetStatus(en => I18n.T(en, "确认覆盖期间模板、参数或源图状态已变更，已取消旧任务导出。", "State changed during conflict confirmation; export cancelled."));
+                    return;
+                }
+                conflictAction = choice == 1 ? PairedExportConflictAction.Overwrite : PairedExportConflictAction.UseNumbered;
+            }
+
+            var cachedResult = _result;
+            bool portraitLarge = _portraitNatW > 2560 || _portraitNatH > 2560;
+
+            SetStatus(en => I18n.T(en, "正在以 600 DPI 渲染并安全写入 PNG + PSD…", "Rendering 600 DPI & writing PNG + PSD…"));
             var (pngBytes, psdBytes) = await Task.Run(() =>
             {
-                var exportResult = needFreshExport
-                    ? _renderer.Render(doc, _assets, extPkg, _library)
-                    : result;
+                var freshStamp = PortraitSourceValidator.ValidateSnapshotSource(doc, requireFullContentHash: true);
+                bool canReuse = cachedResult is not null
+                    && cachedResult.Diagnostic is null
+                    && _exportGuard.CanReuseCachedResult(template.Id, targetRev, cachedResult.Layers.Count > 0, portraitLarge, freshStamp?.CacheToken);
+                var exportResult = canReuse
+                    ? cachedResult!
+                    : _renderer.Render(doc, _assets, extPkg, _library);
+                if (!string.Equals(exportResult.Template.Id, template.Id, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Export template mismatch.");
                 using var pms = new MemoryStream();
                 PngExport.Write(pms, _renderer.RenderPromo(doc, exportResult, _assets, extPkg), exportResult.Template.Dpi);
                 using var dms = new MemoryStream();
                 PsdWriter.Write(dms, exportResult.Preview, exportResult.Layers, exportResult.Template.Dpi);
                 return (pms.ToArray(), dms.ToArray());
             });
-            await File.WriteAllBytesAsync(pngPath, pngBytes);
-            await File.WriteAllBytesAsync(psdPath, psdBytes);
-            SetStatus(en => I18n.T(en, $"已一键导出 PNG + PSD 至 {dir}", $"Exported PNG + PSD to {dir}"));
+            if (!IsExportStillCurrent())
+            {
+                SetStatus(en => I18n.T(en, "渲染期间模板、参数或源图状态已变更，已取消写入旧导出结果。", "State changed during render; canceled committing stale export."));
+                return;
+            }
+            var (savedPng, savedPsd) = await Task.Run(() =>
+                PairedExportWriter.CommitPair(dir, stem, pngBytes, psdBytes, conflictAction,
+                    confirmedPlan: plan,
+                    preCommitGuard: () => !_closed
+                        && _exportGuard.CanCommitMainExport(template.Id, targetRev)
+                        && _promoSettings.CanCommitExport(targetPromoVer)));
+            string pngName = Path.GetFileName(savedPng), psdName = Path.GetFileName(savedPsd);
+            SetStatus(en => I18n.T(en, $"已安全导出 {pngName} + {psdName}", $"Safely exported {pngName} + {psdName}"));
+        }
+        catch (OperationCanceledException)
+        {
+            SetStatus(en => I18n.T(en, "已取消导出。", "Export cancelled."));
+        }
+        catch (PairedExportRollbackException rex)
+        {
+            string backups = rex.PreservedBackups.Count > 0
+                ? string.Join(", ", rex.PreservedBackups.Select(Path.GetFileName))
+                : "";
+            SetStatus(en => I18n.T(en,
+                $"导出中断且自动回滚未完全成功（请勿删除备份：{backups}）：{rex.Message}",
+                $"Export failed with incomplete rollback (preserved backups: {backups}): {rex.Message}"));
         }
         catch (Exception ex)
         {
@@ -3829,21 +4755,28 @@ internal sealed class MainWindow : Window
         {
             var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
             {
-                Title = I18n.T(_english, "导出配置 JSON", "Export Config JSON"),
+                Title = I18n.T(_english, "保存配置 JSON（仅保存参数，不含素材与本地路径）", "Save Config JSON (Parameters Only, No Media/Paths)"),
                 SuggestedFileName = $"{SafeFileStem(t.Id)}-config",
                 DefaultExtension = "json",
                 FileTypeChoices = [new FilePickerFileType("JSON") { Patterns = ["*.json"] }],
                 ShowOverwritePrompt = true
             });
             if (file is null) return;
-            var snap = BuildSnapshot(t) with { PortraitBytes = ReadOnlyMemory<byte>.Empty, PortraitFilePath = null, BackgroundBytes = ReadOnlyMemory<byte>.Empty, BackImageBytes = ReadOnlyMemory<byte>.Empty, CustomLogoBytes = ReadOnlyMemory<byte>.Empty };
+            var snap = BuildSnapshot(t) with
+            {
+                PortraitAsset = ImmutableMediaBytes.Empty,
+                PortraitFilePath = null,
+                BackgroundAsset = ImmutableMediaBytes.Empty,
+                BackImageAsset = ImmutableMediaBytes.Empty,
+                CustomLogoAsset = ImmutableMediaBytes.Empty
+            };
             var json = JsonSerializer.SerializeToUtf8Bytes(snap, new JsonSerializerOptions { WriteIndented = true });
             using var sf = file;
             await using var s = await sf.OpenWriteAsync();
             if (s.CanSeek) s.SetLength(0);
             await s.WriteAsync(json);
             string fn = sf.Name;
-            SetStatus(en => I18n.T(en, $"已导出配置 {fn}", $"Exported config {fn}"));
+            SetStatus(en => I18n.T(en, $"已保存参数配置 {fn}（仅参数，不含素材图片）", $"Saved config {fn} (parameters only, no images)"));
         }
         catch (Exception ex)
         {
@@ -3854,11 +4787,13 @@ internal sealed class MainWindow : Window
 
     private async Task ImportConfigAsync()
     {
+        if (_activeTab == PreviewTab.Cutout && !await ConfirmLeaveCutoutAsync())
+            return;
         try
         {
             var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                Title = I18n.T(_english, "导入配置 JSON", "Import Config JSON"),
+                Title = I18n.T(_english, "读取配置 JSON（仅恢复参数，保留当前素材）", "Load Config JSON (Parameters Only, Keeps Media)"),
                 AllowMultiple = false,
                 FileTypeFilter = [new FilePickerFileType("JSON") { Patterns = ["*.json"] }]
             });
@@ -3873,21 +4808,30 @@ internal sealed class MainWindow : Window
             _pass2BgOpacity = float.IsFinite(loaded.Pass2BgOpacity) ? Math.Clamp(loaded.Pass2BgOpacity, 0.1f, 1f) : 0.7f;
             if (!string.IsNullOrWhiteSpace(loaded.PromoBgColor) && SwatchStore.Normalize(loaded.PromoBgColor) is { } pbg)
                 _promoBgColor = pbg;
+            _promoSettings.ApplyExternal(_promoBgColor, _pass2BgOpacity, _nameplateHasHole);
+
+            // Keep existing media for the target template without leaking unrelated template slots across templates (Item 21).
+            bool sameTemplate = string.Equals(_activeTemplateId, loaded.TemplateId.Value, StringComparison.OrdinalIgnoreCase);
+            var existingTarget = _savedByTemplate.TryGetValue(loaded.TemplateId.Value, out var prev) ? prev : null;
+            var keepBg = sameTemplate ? _bgMedia : (existingTarget?.BackgroundAsset ?? ImmutableMediaBytes.Empty);
+            var keepBack = sameTemplate ? _backImgMedia : (existingTarget?.BackImageAsset ?? ImmutableMediaBytes.Empty);
+            var keepLogo = sameTemplate ? _customLogoMedia : (existingTarget?.CustomLogoAsset ?? ImmutableMediaBytes.Empty);
+
             _savedByTemplate[loaded.TemplateId.Value] = loaded with
             {
-                PortraitBytes = _portraitBytes,
+                PortraitAsset = _portraitMedia,
                 PortraitFilePath = _portraitFilePath,
                 PortraitRevision = _portraitAssetRev,
-                BackgroundBytes = _bgBytes,
-                BackImageBytes = _backImgBytes,
-                CustomLogoBytes = _customLogoBytes,
+                BackgroundAsset = keepBg,
+                BackImageAsset = keepBack,
+                CustomLogoAsset = keepLogo,
                 NameplateLine1 = loaded.NameplateLine1 ?? new NameplateLine("", 0, 0, 1f),
                 NameplateLine2 = loaded.NameplateLine2 ?? new NameplateLine("", 0, 0, 1f)
             };
             ReloadTemplateList(loaded.TemplateId.Value);
             ApplyTemplateDefaults();
             string fn = Path.GetFileName(path);
-            SetStatus(en => I18n.T(en, $"已导入配置 {fn}", $"Imported config {fn}"));
+            SetStatus(en => I18n.T(en, $"已导入参数配置 {fn}（当前素材已保留）", $"Imported parameters from {fn} (media preserved)"));
         }
         catch (Exception ex)
         {
@@ -3911,15 +4855,17 @@ internal sealed class MainWindow : Window
     {
         ClearDragLayers();
         ClearPortraitProxy();
+        ClearBackDragLayers();
+        ClearBackProxy();
         _frontStage.SetBaseBitmap(null);
-        _back.Source = null;
+        _backStage.SetBaseBitmap(null);
         _bitmap?.Dispose(); _backBitmap?.Dispose();
         _bitmap = _backBitmap = null;
         _backFrame.IsVisible = false;
         SyncOverlay(force: true);
     }
 
-    private void WriteOrReplaceStageBitmap(ref WriteableBitmap? slot, RgbaBuffer source)
+    private static void WriteOrReplaceStageBitmap(ref WriteableBitmap? slot, RgbaBuffer source, LivePortraitStageControl stage)
     {
         if (slot is not null && slot.PixelSize.Width == source.Width && slot.PixelSize.Height == source.Height)
         {
@@ -3929,33 +4875,13 @@ internal sealed class MainWindow : Window
                 for (int y = 0; y < source.Height; y++)
                     Marshal.Copy(source.Pixels, y * stride, lk.Address + y * lk.RowBytes, stride);
             }
-            _frontStage.InvalidateVisual();
+            stage.InvalidateVisual();
             return;
         }
         var old = slot;
         var next = MakeBitmap(source);
         slot = next;
-        _frontStage.SetBaseBitmap(next);
-        old?.Dispose();
-    }
-
-    private static void WriteOrReplaceBitmap(ref WriteableBitmap? slot, RgbaBuffer source, Image target)
-    {
-        if (slot is not null && slot.PixelSize.Width == source.Width && slot.PixelSize.Height == source.Height)
-        {
-            using (var lk = slot.Lock())
-            {
-                int stride = source.Width * 4;
-                for (int y = 0; y < source.Height; y++)
-                    Marshal.Copy(source.Pixels, y * stride, lk.Address + y * lk.RowBytes, stride);
-            }
-            target.InvalidateVisual();
-            return;
-        }
-        var old = slot;
-        var next = MakeBitmap(source);
-        slot = next;
-        target.Source = next;
+        stage.SetBaseBitmap(next);
         old?.Dispose();
     }
 
@@ -3977,13 +4903,15 @@ internal sealed class MainWindow : Window
     private async Task SaveAsync(bool psd)
     {
         if (_exporting) return;
-        var result = _result;
-        if (result is null || result.Diagnostic is not null) return;
         _exporting = true;
         string extension = psd ? "psd" : "png";
-        string stem = SafeFileStem(result.Template.Id);
         try
         {
+            var ctx = await PrepareExportContextAsync(requiresPromoSettings: !psd);
+            if (ctx is not { } exportCtx) return;
+            var (template, targetRev, doc, extPkg, targetPromoVer) = exportCtx;
+            string stem = SafeFileStem(template.Id);
+
             var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
             {
                 Title = psd ? I18n.ExportPsd(_english) : I18n.ExportPng(_english),
@@ -3994,14 +4922,32 @@ internal sealed class MainWindow : Window
             });
             if (file is null) return;
             using var savedFile = file;
-            var doc = BuildSnapshot(result.Template, forExport: true);
-            var extPkg = result.Template.Id.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) ? _akmtStore.TryGet(result.Template.Id) : null;
-            bool needFreshExport = _fullQualityRevision != _revision || result.Layers.Count == 0 || _portraitNatW > 2560 || _portraitNatH > 2560;
+
+            bool IsExportStillCurrent() => !_closed && !_exportGuard.IsExportBlocked(out _)
+                && _selectedTemplate?.Id == template.Id && _revision == targetRev
+                && (psd || _promoSettings.CanCommitExport(targetPromoVer));
+
+            if (!IsExportStillCurrent())
+            {
+                SetStatus(en => I18n.T(en, "选择路径期间模板、参数或源图状态已变更，已取消旧任务导出，请重新导出。", "Template, edits, or source state changed during save dialog; export cancelled."));
+                return;
+            }
+
+            var cachedResult = _result;
+            bool portraitLarge = _portraitNatW > 2560 || _portraitNatH > 2560;
+
+            SetStatus(en => I18n.T(en, $"正在以 600 DPI 导出 {extension.ToUpperInvariant()}…", $"Exporting 600 DPI {extension.ToUpperInvariant()}…"));
             byte[] encoded = await Task.Run(() =>
             {
-                var exportResult = needFreshExport
-                    ? _renderer.Render(doc, _assets, extPkg, _library)
-                    : result;
+                var freshStamp = PortraitSourceValidator.ValidateSnapshotSource(doc, requireFullContentHash: true);
+                bool canReuse = cachedResult is not null
+                    && cachedResult.Diagnostic is null
+                    && _exportGuard.CanReuseCachedResult(template.Id, targetRev, cachedResult.Layers.Count > 0, portraitLarge, freshStamp?.CacheToken);
+                var exportResult = canReuse
+                    ? cachedResult!
+                    : _renderer.Render(doc, _assets, extPkg, _library);
+                if (!string.Equals(exportResult.Template.Id, template.Id, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Export template mismatch.");
                 using var buffer = new MemoryStream();
                 if (!psd)
                     PngExport.Write(buffer, _renderer.RenderPromo(doc, exportResult, _assets, extPkg), exportResult.Template.Dpi);
@@ -4009,8 +4955,27 @@ internal sealed class MainWindow : Window
                     PsdWriter.Write(buffer, exportResult.Preview, exportResult.Layers, exportResult.Template.Dpi);
                 return buffer.ToArray();
             });
-            await using (var output = await savedFile.OpenWriteAsync())
+            if (!IsExportStillCurrent())
             {
+                SetStatus(en => I18n.T(en, "渲染期间模板、参数或源图状态已变更，已取消写入旧导出结果。", "State changed during render; canceled committing stale export."));
+                return;
+            }
+            string? localPath = savedFile.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(localPath))
+            {
+                await Task.Run(() => PairedExportWriter.WriteSingleAtomic(localPath, encoded, isPsd: psd,
+                    preCommitGuard: () => !_closed
+                        && _exportGuard.CanCommitMainExport(template.Id, targetRev)
+                        && (psd || _promoSettings.CanCommitExport(targetPromoVer))));
+            }
+            else
+            {
+                await using var output = await savedFile.OpenWriteAsync();
+                if (!IsExportStillCurrent())
+                {
+                    SetStatus(en => I18n.T(en, "写入前模板、参数或源图状态已变更，已取消写入旧导出结果。", "State changed before write; canceled committing stale export."));
+                    return;
+                }
                 if (output.CanSeek) output.SetLength(0);
                 await output.WriteAsync(encoded);
             }
@@ -4023,5 +4988,203 @@ internal sealed class MainWindow : Window
             SetStatus(en => I18n.T(en, $"导出失败：{msg}", $"Export failed: {msg}"));
         }
         finally { _exporting = false; }
+    }
+
+    private async Task<int> ShowChoiceDialogAsync(string title, string message, string primaryText, string secondaryText, string cancelText)
+    {
+        var dialog = new Window
+        {
+            Title = title,
+            Width = 460,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            CanResize = false,
+            Background = _theme.Bg,
+            RequestedThemeVariant = ActualThemeVariant
+        };
+        var msgBlock = new TextBlock
+        {
+            Text = message,
+            Foreground = _theme.Text,
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 18
+        };
+        var primaryBtn = new Button { Content = primaryText, IsDefault = true };
+        var secondaryBtn = new Button { Content = secondaryText };
+        var cancelBtn = new Button { Content = cancelText, IsCancel = true };
+        UiTheme.StyleButton(primaryBtn, _theme.Accent, _theme.AccentInk, _theme.Accent, fontSize: 12, weight: FontWeight.SemiBold, padding: new Thickness(12, 6));
+        UiTheme.StyleButton(secondaryBtn, _theme.PanelAlt, _theme.Text, _theme.Border, fontSize: 12, padding: new Thickness(12, 6));
+        UiTheme.StyleButton(cancelBtn, _theme.InputBg, _theme.Muted, _theme.Border, fontSize: 12, padding: new Thickness(12, 6));
+        primaryBtn.Click += (_, _) => dialog.Close(0);
+        secondaryBtn.Click += (_, _) => dialog.Close(1);
+        cancelBtn.Click += (_, _) => dialog.Close(2);
+
+        var buttons = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            ItemSpacing = 8,
+            LineSpacing = 8,
+            Children = { cancelBtn, secondaryBtn, primaryBtn }
+        };
+        dialog.Content = new StackPanel
+        {
+            Margin = new Thickness(18),
+            Spacing = 14,
+            Children = { msgBlock, buttons }
+        };
+        int? result = await dialog.ShowDialog<int?>(this);
+        return result ?? 2;
+    }
+
+    private async Task<(int PortraitIndex, int[] BackgroundIndices)?> ShowPsdLayerPickerAsync(PsdDocument doc, string? suggestedSubject, PsdSplitRecognition recognition)
+    {
+        var dialog = new Window
+        {
+            Title = I18n.T(_english, "选择 PSD 导入图层", "Select PSD Layers to Import"),
+            Width = 520,
+            Height = 460,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            CanResize = true,
+            Background = _theme.Bg,
+            RequestedThemeVariant = ActualThemeVariant
+        };
+
+        var hint = new TextBlock
+        {
+            Text = recognition == PsdSplitRecognition.TerraForgePrintPsd
+                ? I18n.T(_english,
+                    "检测到印刷 PSD 的人物层已隐藏或结构异常，请明确勾选「主立绘层」（印刷文字/背面默认不勾选，取消将保留原有素材）：",
+                    "Detected a print PSD with a hidden or ambiguous character layer. Confirm the portrait layer (text/back layers are unchecked by default; Cancel keeps existing assets):")
+                : I18n.T(_english,
+                    "检测到多图层未知结构 PSD，请勾选「主立绘层」及可选的「背景层」（取消将保持原有素材不变）：",
+                    "Multiple layers detected in an unrecognized PSD. Pick the portrait layer and optional background layers (Cancel keeps existing assets):"),
+            Foreground = _theme.Muted,
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        var (defaultPortrait, defaultBgSet) = PsdReader.ComputePickerDefaults(doc, suggestedSubject, recognition);
+
+        var rows = new StackPanel { Spacing = 6 };
+        var portraitRadios = new List<(int Index, RadioButton Radio)>();
+        var bgChecks = new List<(int Index, CheckBox Check)>();
+        var thumbs = new List<WriteableBitmap>();
+        var okBtn = new Button { Content = I18n.T(_english, "导入选中图层", "Import Selected"), IsDefault = true };
+
+        for (int i = doc.Layers.Count - 1; i >= 0; i--)
+        {
+            var layer = doc.Layers[i];
+            if (layer.Width <= 0 || layer.Height <= 0) continue;
+            int idx = i;
+            var radio = new RadioButton
+            {
+                GroupName = "PsdPortraitLayer",
+                IsChecked = i == defaultPortrait,
+                Content = I18n.T(_english, "人物", "Portrait"),
+                Foreground = _theme.Text,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var bgCheck = new CheckBox
+            {
+                IsChecked = defaultBgSet.Contains(i),
+                Content = I18n.T(_english, "背景", "BG"),
+                Foreground = _theme.Text,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            radio.IsCheckedChanged += (_, _) =>
+            {
+                if (radio.IsChecked == true)
+                {
+                    bgCheck.IsChecked = false;
+                    okBtn.IsEnabled = true;
+                }
+            };
+            portraitRadios.Add((idx, radio));
+            bgChecks.Add((idx, bgCheck));
+
+            var thumbImg = new Image { Width = 36, Height = 36, Stretch = Stretch.Uniform };
+            try
+            {
+                var thumbBuf = MakeThumbnail(layer.Image, 48);
+                var bmp = MakeBitmap(thumbBuf);
+                thumbs.Add(bmp);
+                thumbImg.Source = bmp;
+            }
+            catch { }
+
+            var info = new TextBlock
+            {
+                Text = $"[{i}] {layer.Name} ({layer.Width}×{layer.Height}){(layer.Visible ? "" : I18n.T(_english, " · 隐藏", " · Hidden"))}",
+                Foreground = layer.Visible ? _theme.Text : _theme.Muted,
+                FontSize = 11.5,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"), ColumnSpacing = 8 };
+            var thumbBox = new Border { Width = 38, Height = 38, Background = _theme.Checkerboard, BorderBrush = _theme.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Child = thumbImg };
+            rowGrid.Children.Add(thumbBox);
+            Grid.SetColumn(info, 1); rowGrid.Children.Add(info);
+            Grid.SetColumn(radio, 2); rowGrid.Children.Add(radio);
+            Grid.SetColumn(bgCheck, 3); rowGrid.Children.Add(bgCheck);
+            rows.Children.Add(new Border { Background = _theme.PanelAlt, BorderBrush = _theme.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 5), Child = rowGrid });
+        }
+
+        okBtn.IsEnabled = portraitRadios.Any(r => r.Radio.IsChecked == true);
+        var cancelBtn = new Button { Content = I18n.T(_english, "取消", "Cancel"), IsCancel = true };
+        UiTheme.StyleButton(okBtn, _theme.Accent, _theme.AccentInk, _theme.Accent, fontSize: 12, weight: FontWeight.SemiBold, padding: new Thickness(12, 6));
+        UiTheme.StyleButton(cancelBtn, _theme.InputBg, _theme.Muted, _theme.Border, fontSize: 12, padding: new Thickness(12, 6));
+        okBtn.Click += (_, _) =>
+        {
+            var selected = portraitRadios.FirstOrDefault(r => r.Radio.IsChecked == true);
+            if (selected.Radio is null) return;
+            int pIdx = selected.Index;
+            var bgs = bgChecks.Where(c => c.Check.IsChecked == true && c.Index != pIdx).Select(c => c.Index).ToArray();
+            dialog.Close((pIdx, bgs));
+        };
+        cancelBtn.Click += (_, _) => dialog.Close(null);
+
+        var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8, Children = { cancelBtn, okBtn } };
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 10, Margin = new Thickness(16) };
+        root.Children.Add(hint);
+        var scroller = new ScrollViewer { Content = rows };
+        Grid.SetRow(scroller, 1); root.Children.Add(scroller);
+        Grid.SetRow(footer, 2); root.Children.Add(footer);
+        dialog.Content = root;
+
+        try
+        {
+            return await dialog.ShowDialog<(int, int[])?>(this);
+        }
+        finally
+        {
+            foreach (var t in thumbs) t.Dispose();
+        }
+
+        static RgbaBuffer MakeThumbnail(RgbaBuffer src, int maxEdge)
+        {
+            float scale = Math.Min(1f, maxEdge / (float)Math.Max(src.Width, src.Height));
+            int tw = Math.Max(1, (int)MathF.Round(src.Width * scale));
+            int th = Math.Max(1, (int)MathF.Round(src.Height * scale));
+            var dst = new byte[tw * th * 4];
+            for (int y = 0; y < th; y++)
+            {
+                int sy = Math.Min(src.Height - 1, (int)((long)y * src.Height / th));
+                for (int x = 0; x < tw; x++)
+                {
+                    int sx = Math.Min(src.Width - 1, (int)((long)x * src.Width / tw));
+                    int si = (sy * src.Width + sx) * 4;
+                    int di = (y * tw + x) * 4;
+                    dst[di] = src.Pixels[si];
+                    dst[di + 1] = src.Pixels[si + 1];
+                    dst[di + 2] = src.Pixels[si + 2];
+                    dst[di + 3] = src.Pixels[si + 3];
+                }
+            }
+            return new RgbaBuffer(tw, th, dst);
+        }
     }
 }
