@@ -28,12 +28,12 @@ public static class TemplateContours
     public static CutContour Floppy { get; } = BuildFloppy();
     public static CutContour Hangtag { get; } = BuildHangtag();
 
-    public static CutContour ForTemplate(string templateId, float artboardW, float artboardH, bool nameplateHasHole = true, float defaultThicknessMm = 4f)
-        => templateId.ToLowerInvariant() switch
+    public static CutContour ForTemplate(string templateId, float artboardW, float artboardH, bool nameplateHasHole = true, float defaultThicknessMm = 4f, string? contourId = null)
+        => (string.IsNullOrWhiteSpace(contourId) ? templateId : contourId).ToLowerInvariant() switch
         {
             "ram" => Ram,
             "card" => Card,
-            "pass1" or "pass2" or "endfield" or "elite" or "as25" or "skinpass" => Pass,
+            "pass" or "pass1" or "pass2" or "endfield" or "elite" or "as25" or "skinpass" => Pass,
             "badge" => Badge,
             "nameplate" => nameplateHasHole ? NameplateWithHole : NameplateNoHole,
             "floppy" => Floppy,

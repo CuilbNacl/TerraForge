@@ -1008,7 +1008,9 @@ internal sealed class MainWindow : Window
         focused is Control control && (control is TextBox or ComboBox
             || control.GetVisualAncestors().Any(ancestor => ancestor is TextBox or ComboBox));
 
-    private static bool SupportsBackgroundLayer(string id) => id is "pass2" or "endfield" or "as25" or "skinpass";
+    private bool SupportsBackgroundLayer(string id) =>
+        id is "pass2" or "endfield" or "as25" or "skinpass"
+        || (id.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) && _akmtStore.TryGet(id)?.Manifest.SupportsBackground == true);
 
     private void UpdateCutoutTransform(float? scale, float? x, float? y, bool resetExtra = false)
     {
@@ -3119,8 +3121,9 @@ internal sealed class MainWindow : Window
         var key = (Revision: snapshot.PortraitRevision, Levels: snapshot.PortraitAlphaLevelsEnabled,
             Black: snapshot.PortraitAlphaBlack, White: snapshot.PortraitAlphaWhite, Gamma: snapshot.PortraitAlphaGamma);
         string templateId = snapshot.TemplateId.Value;
+        var extPkg = templateId.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) ? _akmtStore.TryGet(templateId) : null;
         bool linkedBackground = !snapshot.BackgroundAsset.IsEmpty &&
-            templateId is "pass2" or "as25" or "endfield";
+            (templateId is "pass2" or "as25" or "endfield" || extPkg?.Manifest.SupportsBackground == true);
         (float Scale, float X, float Y)? backgroundPlacement = linkedBackground
             ? (snapshot.PortraitScale, snapshot.PortraitX, snapshot.PortraitY)
             : null;
@@ -3141,11 +3144,11 @@ internal sealed class MainWindow : Window
                 if (IsPortraitGesture) ShowLiveDragGhost();
             }
 
-            if (templateId.StartsWith("ext:", StringComparison.OrdinalIgnoreCase))
+            if (templateId.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) && extPkg?.Manifest.SplitFrontLayers != true)
                 return;
             if (!_dragLayersCurrent || _dragBackgroundPlacement != backgroundPlacement || _dragPlacement?.TemplateId != templateId)
             {
-                var layers = await Task.Run(() => _renderer.RenderPreviewSandwich(snapshot, _assets, _library));
+                var layers = await Task.Run(() => _renderer.RenderPreviewSandwich(snapshot, _assets, _library, extPkg));
                 if (_closed || mySandwichRev != _sandwichRevision) return;
 
                 bool wasDragging = _frontStage.IsLiveDragActive;
@@ -3484,8 +3487,10 @@ internal sealed class MainWindow : Window
         ClearBackProxy();
         string id = template.Id;
         bool isExt = id.StartsWith("ext:", StringComparison.OrdinalIgnoreCase);
+        var extPkg = isExt ? _akmtStore.TryGet(id) : null;
+        var extManifest = extPkg?.Manifest;
         _brandTitle.Text = _english ? template.EnglishName : template.ChineseName;
-        _removeAkmtBtn.IsVisible = isExt && _akmtStore.TryGet(id)?.IsInstalled == true;
+        _removeAkmtBtn.IsVisible = isExt && extPkg?.IsInstalled == true;
         UpdateCutoutButtonState(template);
         UpdateTemplatePillsStyle();
 
@@ -3496,13 +3501,15 @@ internal sealed class MainWindow : Window
         _genericActionButtons.IsVisible = !isSkinpass;
         _backImgOpacityField.IsVisible = id is "ram" or "floppy";
         _backImgTransformSection.IsVisible = SupportsBackImage(id);
-        _importBgBtn.IsVisible = id is "pass2" or "as25" or "endfield";
+        _importBgBtn.IsVisible = id is "pass2" or "as25" or "endfield" || extManifest?.SupportsBackground == true;
         _genericBackUpload.IsVisible = !isSkinpass && SupportsBackImage(id);
         UpdateBackImageLabels();
         _importCustomLogoBtn.IsVisible = SupportsCustomLogo(id);
         _backSilSection.IsVisible = id is "ram" or "elite";
 
-        bool showZh = isExt || id is "endfield" or "skinpass" or "hangtag" or "ram";
+        bool extUsesChinese = extManifest is not null
+            && (!extManifest.SplitFrontLayers || extManifest.Layers.Any(l => string.Equals(l?.Bind, "chineseName", StringComparison.OrdinalIgnoreCase)));
+        bool showZh = extUsesChinese || id is "endfield" or "skinpass" or "hangtag" or "ram";
         bool showEn = !isSkinpass;
         _chineseNameField.IsVisible = showZh;
         _englishNameField.IsVisible = showEn;
@@ -3520,9 +3527,9 @@ internal sealed class MainWindow : Window
 
         _pass1BarcodeField.IsVisible = id == "pass1";
         _passColorsSection.IsVisible = id is "pass1" or "pass2" or "elite";
-        _pass2BackTextSection.IsVisible = id is "pass2" or "as25";
+        _pass2BackTextSection.IsVisible = id is "pass2" or "as25" || extManifest?.SupportsBackBadgeTransform == true;
         _eliteStripField.IsVisible = id == "elite";
-        _as25ColorsField.IsVisible = id == "as25";
+        _as25ColorsField.IsVisible = id == "as25" || extManifest?.SupportsDualBottomColors == true;
         _brandSection.IsVisible = id is "skinpass" or "hangtag";
         _hangtagTextFields.IsVisible = id == "hangtag";
         _hangtagBackColors.IsVisible = id == "hangtag";
@@ -3542,10 +3549,11 @@ internal sealed class MainWindow : Window
         _signatureColorField.IsVisible = showSigColor;
         Grid.SetColumnSpan(_signatureField, showSigColor ? 1 : 2);
         UpdateTemplateDynamicLabels();
-        _logoTransformSection.IsVisible = !isExt && id is not ("skinpass" or "hangtag");
+        _logoTransformSection.IsVisible = (!isExt && id is not ("skinpass" or "hangtag"))
+            || extManifest?.SupportsBackBadgeTransform == true;
 
         _ramSection.IsVisible = id == "ram";
-        _factionTextField.IsVisible = id is "ram" or "pass1" or "pass2" or "as25";
+        _factionTextField.IsVisible = id is "ram" or "pass1" or "pass2" or "as25" || extManifest?.SupportsFactionText == true;
         _advancedCard.IsVisible = _ramSection.IsVisible || _factionTextField.IsVisible;
 
         var defaults = _savedByTemplate.TryGetValue(id, out var cached)
@@ -3553,8 +3561,13 @@ internal sealed class MainWindow : Window
             : isExt
                 ? new DocumentSnapshot(template.TemplateId)
                 {
-                    ColorTop = _akmtStore.TryGet(id)?.Manifest.DefaultColorTop ?? "#dce16a",
-                    ColorBottom = _akmtStore.TryGet(id)?.Manifest.DefaultColorBottom ?? "#5b9028"
+                    EnglishName = !string.IsNullOrWhiteSpace(extManifest?.DefaultEnglishName) ? extManifest.DefaultEnglishName : "AMIYA",
+                    BadgeDataNo = !string.IsNullOrWhiteSpace(extManifest?.DefaultBadgeDataNo) ? extManifest.DefaultBadgeDataNo : "R001",
+                    FactionText = !string.IsNullOrWhiteSpace(extManifest?.DefaultFactionText) ? extManifest.DefaultFactionText : "RHODES ISLAND",
+                    ColorTop = extManifest?.DefaultColorTop ?? "#dce16a",
+                    ColorBottom = extManifest?.DefaultColorBottom ?? "#5b9028",
+                    As25BottomColorLeft = extManifest?.DefaultBottomColorLeft ?? extManifest?.DefaultColorTop ?? "#dce16a",
+                    As25BottomColorRight = extManifest?.DefaultBottomColorRight ?? extManifest?.DefaultColorBottom ?? "#5b9028"
                 }
                 : new DocumentSnapshot(template.TemplateId);
         if (templateChanged)

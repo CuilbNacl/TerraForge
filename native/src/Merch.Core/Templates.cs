@@ -10,7 +10,7 @@ public readonly record struct TemplateId(string Value)
 public sealed record TemplateDefinition(
     string Id, string ChineseName, string EnglishName, string[] Editions,
     int Width, int Height, double ArtboardW, double ArtboardH, double ThicknessMm,
-    int Dpi, string[] PrivateFonts)
+    int Dpi, string[] PrivateFonts, string? ContourId = null)
 {
     public TemplateId TemplateId => new(Id);
     public override string ToString() => ChineseName;

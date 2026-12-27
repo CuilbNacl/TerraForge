@@ -35,7 +35,8 @@ public sealed class RenderService : IDisposable
         RenderResult result;
         if (externalPackage is not null)
         {
-            result = AkmtRenderer.Render(snapshot, externalPackage, assetsRoot, _fonts, _images);
+            result = AkmtRenderer.Render(snapshot, externalPackage, assetsRoot, _fonts, _images,
+                previewOnly: true, maxPreviewEdge: maxPreviewEdge);
         }
         else
         {
@@ -53,9 +54,11 @@ public sealed class RenderService : IDisposable
         return result;
     }
 
-    public PreviewSandwich RenderPreviewSandwich(DocumentSnapshot snapshot, string assetsRoot, CustomLibraryStore? library = null)
+    public PreviewSandwich RenderPreviewSandwich(DocumentSnapshot snapshot, string assetsRoot, CustomLibraryStore? library = null, AkmtTemplatePackage? externalPackage = null)
     {
         PortraitSourceValidator.ValidateSnapshotSource(snapshot);
+        if (externalPackage is not null)
+            return AkmtRenderer.RenderPreviewSandwich(snapshot, externalPackage, assetsRoot, _fonts, _images);
         var art = CreateArtwork(snapshot, assetsRoot, library);
         art.IsDragPreview = true;
         RenderBuiltIn(art);
@@ -78,7 +81,7 @@ public sealed class RenderService : IDisposable
     {
         return externalPackage is null
             ? RenderPreviewSandwich(snapshot with { PortraitMask = null }, assetsRoot, library)
-            : AkmtRenderer.RenderCutoutReference(snapshot, externalPackage, assetsRoot, _fonts);
+            : AkmtRenderer.RenderCutoutReference(snapshot, externalPackage, assetsRoot, _fonts, _images);
     }
 
     private TemplateArtwork CreateArtwork(DocumentSnapshot snapshot, string assetsRoot, CustomLibraryStore? library)

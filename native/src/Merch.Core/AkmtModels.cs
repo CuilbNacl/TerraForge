@@ -6,13 +6,27 @@ public sealed record AkmtManifest
 {
     [JsonPropertyName("id")] public string Id { get; init; } = "";
     [JsonPropertyName("name")] public string Name { get; init; } = "";
+    [JsonPropertyName("englishName")] public string? EnglishName { get; init; }
     [JsonPropertyName("version")] public string Version { get; init; } = "1.0.0";
     [JsonPropertyName("width")] public int Width { get; init; } = 1275;
     [JsonPropertyName("height")] public int Height { get; init; } = 2457;
+    [JsonPropertyName("artboardW")] public double ArtboardW { get; init; }
+    [JsonPropertyName("artboardH")] public double ArtboardH { get; init; }
     [JsonPropertyName("dpi")] public int Dpi { get; init; } = 600;
     [JsonPropertyName("thicknessMm")] public float ThicknessMm { get; init; } = 4f;
+    [JsonPropertyName("contour")] public string? Contour { get; init; }
     [JsonPropertyName("defaultColorTop")] public string DefaultColorTop { get; init; } = "#dce16a";
     [JsonPropertyName("defaultColorBottom")] public string DefaultColorBottom { get; init; } = "#5b9028";
+    [JsonPropertyName("defaultBottomColorLeft")] public string? DefaultBottomColorLeft { get; init; }
+    [JsonPropertyName("defaultBottomColorRight")] public string? DefaultBottomColorRight { get; init; }
+    [JsonPropertyName("defaultEnglishName")] public string? DefaultEnglishName { get; init; }
+    [JsonPropertyName("defaultBadgeDataNo")] public string? DefaultBadgeDataNo { get; init; }
+    [JsonPropertyName("defaultFactionText")] public string? DefaultFactionText { get; init; }
+    [JsonPropertyName("splitFrontLayers")] public bool SplitFrontLayers { get; init; }
+    [JsonPropertyName("supportsBackground")] public bool SupportsBackground { get; init; }
+    [JsonPropertyName("supportsDualBottomColors")] public bool SupportsDualBottomColors { get; init; }
+    [JsonPropertyName("supportsBackBadgeTransform")] public bool SupportsBackBadgeTransform { get; init; }
+    [JsonPropertyName("supportsFactionText")] public bool SupportsFactionText { get; init; }
     [JsonPropertyName("layers")] public List<AkmtLayerSpec> Layers { get; init; } = [];
     [JsonPropertyName("promo")] public AkmtPromoSpec? Promo { get; init; }
 }
@@ -23,6 +37,32 @@ public sealed record AkmtPromoSpec
     [JsonPropertyName("gapPx")] public int GapPx { get; init; } = 1;
     [JsonPropertyName("maskAsset")] public string? MaskAsset { get; init; }
     [JsonPropertyName("overlayAsset")] public string? OverlayAsset { get; init; }
+    [JsonPropertyName("baseAlpha")] public byte BaseAlpha { get; init; }
+    [JsonPropertyName("backBackgroundPassThrough")] public bool BackBackgroundPassThrough { get; init; }
+}
+
+public sealed record AkmtGradientRegionSpec
+{
+    [JsonPropertyName("x")] public float X { get; init; }
+    [JsonPropertyName("y")] public float Y { get; init; }
+    [JsonPropertyName("w")] public float W { get; init; }
+    [JsonPropertyName("h")] public float H { get; init; }
+    [JsonPropertyName("x0")] public float X0 { get; init; }
+    [JsonPropertyName("y0")] public float Y0 { get; init; }
+    [JsonPropertyName("x1")] public float X1 { get; init; }
+    [JsonPropertyName("y1")] public float Y1 { get; init; }
+    [JsonPropertyName("color0")] public string Color0 { get; init; } = "colorBottom";
+    [JsonPropertyName("color1")] public string Color1 { get; init; } = "colorTop";
+}
+
+public sealed record AkmtTintGradientSpec
+{
+    [JsonPropertyName("x0")] public float X0 { get; init; }
+    [JsonPropertyName("y0")] public float Y0 { get; init; }
+    [JsonPropertyName("x1")] public float X1 { get; init; }
+    [JsonPropertyName("y1")] public float Y1 { get; init; }
+    [JsonPropertyName("color0")] public string Color0 { get; init; } = "colorBottom";
+    [JsonPropertyName("color1")] public string Color1 { get; init; } = "colorTop";
 }
 
 public sealed record AkmtLayerSpec
@@ -34,6 +74,9 @@ public sealed record AkmtLayerSpec
     [JsonPropertyName("src")] public string? Src { get; init; }
     [JsonPropertyName("text")] public string? Text { get; init; }
     [JsonPropertyName("bind")] public string? Bind { get; init; }
+    [JsonPropertyName("subBind")] public string? SubBind { get; init; }
+    [JsonPropertyName("prefix")] public string? Prefix { get; init; }
+    [JsonPropertyName("defaultText")] public string? DefaultText { get; init; }
     [JsonPropertyName("font")] public string? Font { get; init; }
     [JsonPropertyName("color")] public string? Color { get; init; }
     [JsonPropertyName("x")] public float X { get; init; }
@@ -41,6 +84,8 @@ public sealed record AkmtLayerSpec
     [JsonPropertyName("w")] public float W { get; init; }
     [JsonPropertyName("h")] public float H { get; init; }
     [JsonPropertyName("fontSize")] public float FontSize { get; init; } = 48f;
+    [JsonPropertyName("subFontSize")] public float SubFontSize { get; init; }
+    [JsonPropertyName("scaleWithTextScale")] public bool? ScaleWithTextScale { get; init; }
     [JsonPropertyName("weight")] public float Weight { get; init; } = 700f;
     [JsonPropertyName("widthAxis")] public float WidthAxis { get; init; } = 100f;
     [JsonPropertyName("trackingEm")] public float TrackingEm { get; init; }
@@ -49,6 +94,12 @@ public sealed record AkmtLayerSpec
     [JsonPropertyName("uppercase")] public bool Uppercase { get; init; }
     [JsonPropertyName("rotationDeg")] public float RotationDeg { get; init; }
     [JsonPropertyName("maxWidthPx")] public float MaxWidthPx { get; init; }
+    [JsonPropertyName("mirrored")] public bool Mirrored { get; init; }
+    [JsonPropertyName("tintGradient")] public AkmtTintGradientSpec? TintGradient { get; init; }
+    [JsonPropertyName("gradients")] public List<AkmtGradientRegionSpec>? Gradients { get; init; }
+    [JsonPropertyName("backBadgeTransform")] public bool BackBadgeTransform { get; init; }
+    [JsonPropertyName("pivotX")] public float PivotX { get; init; }
+    [JsonPropertyName("pivotY")] public float PivotY { get; init; }
     [JsonPropertyName("autoRule")] public AkmtAutoRuleSpec? AutoRule { get; init; }
 }
 
@@ -74,17 +125,22 @@ public sealed record AkmtTemplatePackage(
         int w = Math.Clamp(Manifest.Width, 64, 8192);
         int h = Math.Clamp(Manifest.Height, 64, 8192);
         int dpi = Math.Clamp(Manifest.Dpi, 72, 1200);
+        double artW = Manifest.ArtboardW > 1 && double.IsFinite(Manifest.ArtboardW) ? Manifest.ArtboardW : w * 72.0 / dpi;
+        double artH = Manifest.ArtboardH > 1 && double.IsFinite(Manifest.ArtboardH) ? Manifest.ArtboardH : h * 72.0 / dpi;
+        string zhName = string.IsNullOrWhiteSpace(Manifest.Name) ? Id : Manifest.Name;
+        string enName = string.IsNullOrWhiteSpace(Manifest.EnglishName) ? zhName : Manifest.EnglishName;
         return new(
             Id: Id.StartsWith("ext:", StringComparison.Ordinal) ? Id : $"ext:{Id}",
-            ChineseName: string.IsNullOrWhiteSpace(Manifest.Name) ? Id : Manifest.Name,
-            EnglishName: string.IsNullOrWhiteSpace(Manifest.Name) ? Id : Manifest.Name,
+            ChineseName: zhName,
+            EnglishName: enName,
             Editions: ["full", "lite"],
             Width: w,
             Height: h,
-            ArtboardW: w * 72.0 / dpi,
-            ArtboardH: h * 72.0 / dpi,
+            ArtboardW: artW,
+            ArtboardH: artH,
             ThicknessMm: Math.Clamp(Manifest.ThicknessMm, 0.5, 20),
             Dpi: dpi,
-            PrivateFonts: []);
+            PrivateFonts: [],
+            ContourId: string.IsNullOrWhiteSpace(Manifest.Contour) ? null : Manifest.Contour.Trim());
     }
 }

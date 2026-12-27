@@ -239,7 +239,8 @@ internal sealed class PromoView : UserControl
         {
             _suppressRender = false;
         }
-        bool isPass2 = result?.Template.Id is "pass2" or "endfield" or "as25";
+        bool isPass2 = result?.Template.Id is "pass2" or "endfield" or "as25"
+            || extPkg?.Manifest.Promo?.BackBackgroundPassThrough == true;
         _pass2Group.IsVisible = isPass2;
         _holeBox.IsVisible = result?.Template.Id == "nameplate";
         _ = RenderAsync();

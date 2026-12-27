@@ -46,29 +46,56 @@ public static class PromoRenderer
         if (id == "ram")
             return RenderRamPromo(tplDir, bg, frontBmp, backBmp);
 
-        // External .akmt promo honoring v1.6 layout (side-by-side / stacked / front-only), gapPx, maskAsset, overlayAsset.
+        // External .akmt promo honoring v1.6/v2 layout (side-by-side / stacked / front-only), gapPx,
+        // maskAsset, overlayAsset, optional frosted baseAlpha, and optional backBackgroundPassThrough.
         var spec = externalPackage?.Manifest.Promo;
         string layout = (spec?.Layout ?? "side-by-side").ToLowerInvariant();
         int gap = Math.Clamp(spec?.GapPx ?? 0, 0, 500);
         int pw = layout == "front-only" ? frontBmp.Width : layout == "stacked" ? Math.Max(frontBmp.Width, backBmp.Width) : frontBmp.Width + backBmp.Width + gap;
         int ph = layout == "stacked" ? frontBmp.Height + backBmp.Height + gap : Math.Max(frontBmp.Height, backBmp.Height);
+        using var extMaskBmp = externalPackage is not null && !string.IsNullOrWhiteSpace(spec?.MaskAsset)
+            && externalPackage.Assets.TryGetValue(spec.MaskAsset.Replace('\\', '/').TrimStart('/'), out var mBytes)
+            ? SKBitmap.Decode(mBytes)
+            : null;
+        using var extPassBg = spec?.BackBackgroundPassThrough == true && !doc.BackgroundAsset.IsEmpty
+            ? DecodePromoBackground(doc.BackgroundAsset)
+            : null;
         using var bmp = Raster.Draw(pw, ph, c =>
         {
             c.Clear(bg);
+            if (extMaskBmp is not null && spec is { BaseAlpha: > 0 })
+            {
+                using var basePaint = new SKPaint { Color = SKColors.White.WithAlpha(spec.BaseAlpha) };
+                Raster.PaintBitmap(c, extMaskBmp, SKRect.Create(pw, ph), basePaint);
+            }
             using var cards = Raster.Draw(pw, ph, cc =>
             {
                 cc.DrawBitmap(frontBmp, 0, 0);
-                if (layout == "stacked") cc.DrawBitmap(backBmp, 0, frontBmp.Height + gap);
-                else if (layout != "front-only") cc.DrawBitmap(backBmp, frontBmp.Width + gap, 0);
-                if (externalPackage is not null && !string.IsNullOrWhiteSpace(spec?.MaskAsset)
-                    && externalPackage.Assets.TryGetValue(spec.MaskAsset.Replace('\\', '/').TrimStart('/'), out var mBytes))
+                int backX = layout == "stacked" ? 0 : frontBmp.Width + gap;
+                int backY = layout == "stacked" ? frontBmp.Height + gap : 0;
+                if (layout != "front-only")
                 {
-                    using var mBmp = SKBitmap.Decode(mBytes);
-                    if (mBmp is not null)
+                    if (extPassBg is not null && extPassBg.Width > 0 && extPassBg.Height > 0)
                     {
-                        using var dstIn = new SKPaint { BlendMode = SKBlendMode.DstIn };
-                        Raster.PaintBitmap(cc, mBmp, SKRect.Create(pw, ph), dstIn);
+                        int fw = frontBmp.Width, fh = frontBmp.Height;
+                        float scale = (fh / (float)extPassBg.Height) * doc.PortraitScale;
+                        float dw = extPassBg.Width * scale, dh = extPassBg.Height * scale;
+                        float dx = (fw - dw) / 2f + doc.PortraitX;
+                        float dy = (fh - dh) / 2f + doc.PortraitY;
+                        cc.Save();
+                        cc.ClipRect(SKRect.Create(backX, backY, fw, fh));
+                        cc.Translate(backX + fw, backY);
+                        cc.Scale(-1, 1);
+                        using var p = new SKPaint { Color = SKColors.White.WithAlpha((byte)MathF.Round(Math.Clamp(doc.Pass2BgOpacity, 0.1f, 1f) * 255f)) };
+                        Raster.PaintBitmap(cc, extPassBg, SKRect.Create(dx, dy, dw, dh), p);
+                        cc.Restore();
                     }
+                    cc.DrawBitmap(backBmp, backX, backY);
+                }
+                if (extMaskBmp is not null)
+                {
+                    using var dstIn = new SKPaint { BlendMode = SKBlendMode.DstIn };
+                    Raster.PaintBitmap(cc, extMaskBmp, SKRect.Create(pw, ph), dstIn);
                 }
             });
             c.DrawBitmap(cards, 0, 0);

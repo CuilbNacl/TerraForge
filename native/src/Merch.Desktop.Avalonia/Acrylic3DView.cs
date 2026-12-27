@@ -401,7 +401,7 @@ internal sealed class Acrylic3DView : UserControl
         int myRev = Interlocked.Increment(ref _prepRev);
         _ = Task.Run(() =>
         {
-            var contour = TemplateContours.ForTemplate(src.Template.Id, (float)src.Template.ArtboardW, (float)src.Template.ArtboardH, hole, tMm);
+            var contour = TemplateContours.ForTemplate(src.Template.Id, (float)src.Template.ArtboardW, (float)src.Template.ArtboardH, hole, tMm, src.Template.ContourId);
             var mesh = ContourMeshBuilder.Build(contour, tMm);
             var sandwich = AcrylicTexturePrep.Prepare(src, 1536, tMm);
             Dispatcher.UIThread.Post(() =>
@@ -583,7 +583,7 @@ internal sealed class Acrylic3DView : UserControl
         {
             try
             {
-                var contour = TemplateContours.ForTemplate(source.Template.Id, (float)source.Template.ArtboardW, (float)source.Template.ArtboardH, hole, useThick);
+                var contour = TemplateContours.ForTemplate(source.Template.Id, (float)source.Template.ArtboardW, (float)source.Template.ArtboardH, hole, useThick, source.Template.ContourId);
                 var mesh = ContourMeshBuilder.Build(contour, useThick);
                 var sandwich = AcrylicTexturePrep.Prepare(source, 1536, useThick);
                 Dispatcher.UIThread.Post(() =>
