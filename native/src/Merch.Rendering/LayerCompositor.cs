@@ -26,12 +26,18 @@ public static class LayerCompositor
                 long expected = (long)layer.Width * layer.Height * 4;
                 if (layer.Width < 1 || layer.Height < 1 || layer.Buffer.Pixels.LongLength != expected)
                     throw new ArgumentException($"Layer '{layer.Name}' has invalid RGBA buffer dimensions.");
-                using var lb = new SKBitmap(layer.Width, layer.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
-                int srcStride = layer.Width * 4;
-                for (int y = 0; y < layer.Height; y++)
-                    Marshal.Copy(layer.Buffer.Pixels, y * srcStride, lb.GetPixels() + y * lb.RowBytes, srcStride);
-                lb.NotifyPixelsChanged();
-                canvas.DrawBitmap(lb, layer.OffsetX, layer.OffsetY);
+                // This raster canvas consumes the pixels synchronously. Pin only for this draw.
+                var pin = GCHandle.Alloc(layer.Buffer.Pixels, GCHandleType.Pinned);
+                try
+                {
+                    using var lb = new SKBitmap();
+                    var info = new SKImageInfo(layer.Width, layer.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+                    if (!lb.InstallPixels(info, pin.AddrOfPinnedObject(), info.RowBytes))
+                        throw new InvalidOperationException("Unable to attach layer pixels.");
+                    lb.SetImmutable();
+                    canvas.DrawBitmap(lb, layer.OffsetX, layer.OffsetY);
+                }
+                finally { pin.Free(); }
             }
             canvas.Flush();
         }

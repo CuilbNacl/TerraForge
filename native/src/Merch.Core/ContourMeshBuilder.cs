@@ -32,7 +32,7 @@ public static class ContourMeshBuilder
         int CapFrontBevelVertexCount,
         int EdgeVertexCount);
 
-    public static AcrylicSlabMesh Build(TemplateContours.CutContour contour, float thicknessMm)
+    public static AcrylicSlabMesh Build(TemplateContours.CutContour contour, float thicknessMm, bool studioBevel = false)
     {
         if (!float.IsFinite(contour.ArtboardW) || contour.ArtboardW <= 0f || !float.IsFinite(contour.ArtboardH) || contour.ArtboardH <= 0f)
             throw new ArgumentException("Contour artboard dimensions must be finite and positive.", nameof(contour));
@@ -66,6 +66,7 @@ public static class ContourMeshBuilder
         var capTris = TriangulateWithHoles(outer, holes);
 
         // Share exact bevel-termination rings with EmitRingWalls so outer & hole chamfers seal cleanly with zero seams.
+        if (studioBevel) bev = 0f; // Studio extrudes outward from the original print outline on both faces.
         float outerLip = bev * 0.85f;
         float holeBev = bev * 0.45f;
         float holeLip = holeBev * 0.85f;
@@ -84,7 +85,7 @@ public static class ContourMeshBuilder
             var hi = holeLip > 0f ? OffsetLoopInward(h, holeLip) : h;
             holesInset.Add(hi.Count >= 3 && SignedArea(hi) < -1e-4f ? hi : h);
         }
-        var capBevelTris = TriangulateWithHoles(outerInset, holesInset);
+        var capBevelTris = studioBevel ? capTris : TriangulateWithHoles(outerInset, holesInset);
 
         Vector2 ToUv(Vector2 mm, bool flipU = false)
         {
@@ -122,9 +123,18 @@ public static class ContourMeshBuilder
         }
 
         var edges = new List<float>();
-        EmitRingWalls(edges, outer, outerInset, halfZ, bev, isHole: false, ToUv);
-        for (int i = 0; i < holes.Count; i++)
-            EmitRingWalls(edges, holes[i], holesInset[i], halfZ, holeBev, isHole: true, ToUv);
+        if (studioBevel)
+        {
+            bev = StudioBevelDepth;
+            EmitStudioWalls(edges, outer, halfZ, false, ToUv);
+            foreach (var hole in holes) EmitStudioWalls(edges, hole, halfZ, true, ToUv);
+        }
+        else
+        {
+            EmitRingWalls(edges, outer, outerInset, halfZ, bev, isHole: false, ToUv);
+            for (int i = 0; i < holes.Count; i++)
+                EmitRingWalls(edges, holes[i], holesInset[i], halfZ, holeBev, isHole: true, ToUv);
+        }
 
         return new AcrylicSlabMesh(
             wMm, hMm, tMm, bev,
@@ -137,10 +147,45 @@ public static class ContourMeshBuilder
             edges.Count / FloatsPerVertex);
     }
 
+    public const float StudioBevelDepth = 0.16f;
+
+    // Three.js ExtrudeGeometry uses three quarter-ellipse segments on each face.
+    // The winding of a hole is opposite the perimeter, so the same outward offset narrows it.
+    private static void EmitStudioWalls(List<float> dst, List<Vector2> ring, float halfZ, bool hole,
+        Func<Vector2, bool, Vector2> toUv)
+    {
+        const float radius = 0.12f;
+        var wide = OffsetLoopInward(ring, -radius);
+        if (hole && SignedArea(wide) >= 0) wide = ring;
+        Vector3 Point(int i, float t, float side) => new(Vector2.Lerp(ring[i], wide[i], MathF.Sin(t)),
+            side * (halfZ + StudioBevelDepth * MathF.Cos(t)));
+        for (int i = 0; i < ring.Count; i++)
+        {
+            int j = (i + 1) % ring.Count;
+            var uv0 = toUv(ring[i], false);
+            var uv1 = toUv(ring[j], false);
+            void Strip(Vector3 a, Vector3 b, Vector3 c, Vector3 d, float type)
+            {
+                var normal = Vector3.Cross(b - a, d - a);
+                if (normal.LengthSquared() < 1e-14f) return;
+                normal = Vector3.Normalize(normal);
+                AddQuadSmooth(dst, a, b, c, d, normal, normal, new(0, 0), new(1, 0), new(1, 1), new(0, 1),
+                    uv0, uv1, hole ? 2f : type);
+            }
+            for (int k = 0; k < 3; k++)
+            {
+                float t0 = k * MathF.PI / 6, t1 = (k + 1) * MathF.PI / 6;
+                Strip(Point(i, t0, -1), Point(j, t0, -1), Point(j, t1, -1), Point(i, t1, -1), 1);
+                Strip(Point(i, t1, 1), Point(j, t1, 1), Point(j, t0, 1), Point(i, t0, 1), 1);
+            }
+            Strip(new(wide[i], -halfZ), new(wide[j], -halfZ), new(wide[j], halfZ), new(wide[i], halfZ), 0);
+        }
+    }
+
     private static List<Vector2> OffsetLoopInward(List<Vector2> ring, float dist)
     {
         int n = ring.Count;
-        if (n < 3 || dist <= 1e-4f) return ring;
+        if (n < 3 || MathF.Abs(dist) <= 1e-4f) return ring;
         var outPts = new List<Vector2>(n);
         for (int i = 0; i < n; i++)
         {

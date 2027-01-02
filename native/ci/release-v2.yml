@@ -61,7 +61,7 @@ jobs:
       - name: Build Lite installer & portable ZIP
         run: |
           ./scripts/build-installer.ps1 -Edition lite
-          ./scripts/publish-portable.ps1 -Edition lite -Runtime win-x64
+          ./scripts/publish-portable.ps1 -Edition lite -Runtime win-x64 -SkipMirror
       - uses: actions/upload-artifact@v4
         with:
           name: dist-windows-x64-lite

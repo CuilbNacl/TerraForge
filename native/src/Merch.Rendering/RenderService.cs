@@ -10,8 +10,16 @@ public sealed class RenderService : IDisposable
     private readonly FontEngine _fonts = new();
     private readonly BitmapDecodeCache _images = new();
 
+    public (SkiaSharp.SKBitmap Bitmap, int NaturalWidth, int NaturalHeight) CopyPortraitForEditing(
+        DocumentSnapshot snapshot, int maxEdge) => _images.CopyForEditing(snapshot, maxEdge);
+
+    private static FileStream? LockSource(DocumentSnapshot doc) =>
+        doc.ExpectedPortraitToken != null && doc.PortraitAsset.IsEmpty && doc.PortraitFilePath is { Length: > 0 } path
+            ? PortraitSourceValidator.OpenVerified(path, doc.ExpectedPortraitToken) : null;
+
     public RenderResult Render(DocumentSnapshot snapshot, string assetsRoot, AkmtTemplatePackage? externalPackage = null, CustomLibraryStore? library = null)
     {
+        using var sourceLock = LockSource(snapshot);
         RenderResult result;
         if (externalPackage is not null)
         {
@@ -32,6 +40,7 @@ public sealed class RenderService : IDisposable
 
     public RenderResult RenderPreview(DocumentSnapshot snapshot, string assetsRoot, AkmtTemplatePackage? externalPackage = null, CustomLibraryStore? library = null, int maxPreviewEdge = 1280)
     {
+        using var sourceLock = LockSource(snapshot);
         RenderResult result;
         if (externalPackage is not null)
         {

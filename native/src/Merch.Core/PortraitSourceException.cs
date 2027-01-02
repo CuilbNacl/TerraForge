@@ -120,7 +120,23 @@ public static class PortraitSourceValidator
             return null;
         if (string.IsNullOrWhiteSpace(doc.PortraitFilePath))
             return null;
-        return ProbeReadableFile(doc.PortraitFilePath, requireFullContentHash);
+        var stamp = ProbeReadableFile(doc.PortraitFilePath, requireFullContentHash || doc.ExpectedPortraitToken != null);
+        CheckContent(doc.PortraitFilePath, doc.ExpectedPortraitToken, stamp);
+        return stamp;
+    }
+
+    public static void CheckContent(string path, string? expected, PortraitFileStamp current)
+    {
+        if (expected != null && expected != current.ContentToken)
+            throw new PortraitSourceException(path, PortraitSourceFailureReason.Modified,
+                "原图内容已改变，请重新定位原图或明确导入新立绘。 / Source changed. Relocate the original or import a new portrait.");
+    }
+
+    public static FileStream OpenVerified(string path, string? expected)
+    {
+        var (stream, stamp) = OpenAndStampReadableFile(path, true);
+        try { CheckContent(path, expected, stamp); return stream; }
+        catch { stream.Dispose(); throw; }
     }
 
     private static ulong ComputeMultiWindowHash(FileStream fs, long length)

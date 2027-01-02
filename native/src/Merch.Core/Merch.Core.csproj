@@ -1,2 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!-- Branded directory publishes rename the desktop assembly. Only grant the matching edition access. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="TerraForge" Condition="'$(MerchEdition)' == 'Full' And '$(MerchAssemblyName)' == 'TerraForge'" />
+    <InternalsVisibleTo Include="TerraForgeLite" Condition="'$(MerchEdition)' == 'Lite' And '$(MerchAssemblyName)' == 'TerraForgeLite'" />
+  </ItemGroup>
 </Project>

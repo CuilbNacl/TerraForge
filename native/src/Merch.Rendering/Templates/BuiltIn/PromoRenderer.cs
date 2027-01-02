@@ -7,9 +7,77 @@ public static class PromoRenderer
 {
     public static RgbaBuffer Render(DocumentSnapshot doc, RenderResult result, string assetsRoot, AkmtTemplatePackage? externalPackage = null)
     {
+        var bg = SvgTemplateRenderer.ParseColor(string.IsNullOrWhiteSpace(doc.PromoBgColor) ? "#282828" : doc.PromoBgColor);
+        var layout = doc.PromoLayout;
+        var spec = externalPackage?.Manifest.Promo;
+        if (layout == PromoLayout.Template || !Enum.IsDefined(layout) ||
+            string.Equals(spec?.Layout, "front-only", StringComparison.OrdinalIgnoreCase))
+            return RenderTemplate(doc, result, assetsRoot, externalPackage, bg);
+
+        // Split the native transparent artwork, retaining die cuts, overlays and back transmission.
+        var sheet = RenderTemplate(doc, result, assetsRoot, externalPackage, SKColors.Transparent);
+        bool stacked = result.Template.Id is "card" or "nameplate" ||
+            string.Equals(spec?.Layout, "stacked", StringComparison.OrdinalIgnoreCase);
+        int gap = Math.Clamp(spec?.GapPx ?? 0, 0, 500);
+        int w = stacked ? sheet.Width : (sheet.Width - gap) / 2;
+        int h = stacked ? (sheet.Height - gap) / 2 : sheet.Height;
+        int bx = stacked ? 0 : sheet.Width - w;
+        int by = stacked ? sheet.Height - h : 0;
+        // These two native sheets have an odd dimension with the extra pixel on the second face.
+        if (result.Template.Id == "ram") bx = w;
+        if (result.Template.Id == "card") by = h;
+        var frontRect = SKRect.Create(0, 0, w, h);
+        var backRect = SKRect.Create(bx, by, sheet.Width - bx, sheet.Height - by);
+        using var source = ToBitmap(sheet);
+        if (layout is PromoLayout.Front or PromoLayout.Back)
+        {
+            var rect = layout == PromoLayout.Front ? frontRect : backRect;
+            using var solo = Raster.Draw((int)rect.Width, (int)rect.Height, c =>
+            {
+                c.Clear(bg);
+                c.DrawBitmap(source, -rect.Left, -rect.Top);
+            });
+            return Raster.GetBuffer(solo);
+        }
+
+        int space = Math.Max(1, (int)Math.Round(Math.Min(w, h) * 0.06));
+        int offset = layout == PromoLayout.Staggered ? (int)Math.Round(h * 0.16) : 0;
+        float tilt = layout == PromoLayout.Tilted ? 9 : 0;
+        double rad = tilt * Math.PI / 180;
+        int cellWidth = (int)Math.Ceiling(Math.Max(w, backRect.Width) * Math.Cos(rad) + Math.Max(h, backRect.Height) * Math.Sin(rad));
+        int cellHeight = (int)Math.Ceiling(Math.Max(h, backRect.Height) * Math.Cos(rad) + Math.Max(w, backRect.Width) * Math.Sin(rad));
+        int width = checked(cellWidth * 2 + space * 3), height = checked(cellHeight + offset + 2 * space);
+        if ((long)width * height > 48_000_000) throw new InvalidOperationException("拼版尺寸过大，请使用模板原版 / Sheet too large. Use the template layout.");
+        using var arranged = Raster.Draw(width, height, c =>
+        {
+            c.Clear(bg);
+            using var edge = new SKPaint { IsAntialias = true };
+            void Place(SKRect rect, int x, int y, float degrees)
+            {
+                // Bound linear filtering to this face, excluding the old gap and its neighbour.
+                using var face = new SKBitmap();
+                if (!source.ExtractSubset(face, SKRectI.Create((int)rect.Left, (int)rect.Top, (int)rect.Width, (int)rect.Height)))
+                    throw new InvalidOperationException("Invalid promo face bounds.");
+                using var image = SKImage.FromBitmap(face);
+                c.Save();
+                c.Translate(x + rect.Width / 2, y + rect.Height / 2);
+                c.RotateDegrees(degrees);
+                c.DrawImage(image, SKRect.Create(-rect.Width / 2, -rect.Height / 2, rect.Width, rect.Height),
+                    new SKSamplingOptions(SKFilterMode.Linear), edge);
+                c.Restore();
+            }
+            int left = space + (cellWidth - w) / 2, top = space + (cellHeight - h) / 2;
+            Place(frontRect, left, top, -tilt);
+            Place(backRect, left + cellWidth + space, top + offset, tilt);
+        });
+        return Raster.GetBuffer(arranged);
+    }
+
+    private static RgbaBuffer RenderTemplate(DocumentSnapshot doc, RenderResult result, string assetsRoot,
+        AkmtTemplatePackage? externalPackage, SKColor bg)
+    {
         var front = result.Preview;
         var back = result.BackPreview ?? front;
-        var bg = SvgTemplateRenderer.ParseColor(string.IsNullOrWhiteSpace(doc.PromoBgColor) ? "#282828" : doc.PromoBgColor);
         string id = result.Template.Id.ToLowerInvariant();
         string tplDir = Path.Combine(assetsRoot, "templates");
 

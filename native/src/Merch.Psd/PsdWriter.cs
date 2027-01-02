@@ -130,6 +130,8 @@ public static class PsdWriter
     private static void WritePlaneRle(Stream stream, RgbaBuffer buffer, int channel)
     {
         var row = new byte[buffer.Width];
+        // Each packet consumes at least one input byte and adds at most one header byte.
+        var encoded = new byte[buffer.Width * 2];
         var lengths = new byte[buffer.Height * 2];
         long table = stream.Position;
         stream.Write(lengths);
@@ -137,9 +139,9 @@ public static class PsdWriter
         {
             for (int x = 0; x < row.Length; x++)
                 row[x] = buffer.Pixels[(y * row.Length + x) * 4 + channel];
-            long start = stream.Position;
-            PackRow(stream, row);
-            BinaryPrimitives.WriteUInt16BigEndian(lengths.AsSpan(y * 2), checked((ushort)(stream.Position - start)));
+            int length = PackRow(encoded, row);
+            stream.Write(encoded, 0, length);
+            BinaryPrimitives.WriteUInt16BigEndian(lengths.AsSpan(y * 2), checked((ushort)length));
         }
         long end = stream.Position;
         stream.Position = table;
@@ -147,35 +149,34 @@ public static class PsdWriter
         stream.Position = end;
     }
 
-    private static void PackRow(Stream stream, ReadOnlySpan<byte> row)
+    private static int PackRow(Span<byte> output, ReadOnlySpan<byte> row)
     {
-        int index = 0;
+        int index = 0, written = 0;
         while (index < row.Length)
         {
-            int run = Repeat(row, index);
-            if (run >= 3)
+            int limit = Math.Min(index + 128, row.Length);
+            byte value = row[index];
+            if (StartsRun(row, index))
             {
-                stream.WriteByte(unchecked((byte)(1 - run)));
-                stream.WriteByte(row[index]);
+                int different = row[(index + 3)..limit].IndexOfAnyExcept(value);
+                int run = different < 0 ? limit - index : 3 + different;
+                output[written++] = unchecked((byte)(1 - run));
+                output[written++] = value;
                 index += run;
                 continue;
             }
 
             int start = index++;
-            while (index < row.Length && index - start < 128 && Repeat(row, index) < 3)
-                index++;
-            stream.WriteByte((byte)(index - start - 1));
-            stream.Write(row[start..index]);
+            while (index < limit && !StartsRun(row, index)) index++;
+            output[written++] = (byte)(index - start - 1);
+            row[start..index].CopyTo(output[written..]);
+            written += index - start;
         }
+        return written;
     }
 
-    private static int Repeat(ReadOnlySpan<byte> row, int start)
-    {
-        int count = 1;
-        while (count < 128 && start + count < row.Length && row[start + count] == row[start])
-            count++;
-        return count;
-    }
+    private static bool StartsRun(ReadOnlySpan<byte> row, int i) =>
+        i + 2 < row.Length && row[i] == row[i + 1] && row[i] == row[i + 2];
 
     private static void Text(Stream stream, string text) => stream.Write(Encoding.ASCII.GetBytes(text));
     private static void U16(Stream stream, int value)

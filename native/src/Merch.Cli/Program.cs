@@ -51,9 +51,9 @@ try
             var values = RenderOptions(options);
             var snapshot = new DocumentSnapshot(new TemplateId(values["--template"])) { EnglishName = values["--name"] };
             var paths = values.Where(option => option.Key is "--out-png" or "--out-psd" or "--out-back-png" or "--dark-sheet" or "--out-promo")
-                .ToDictionary(option => option.Key, option => Path.GetFullPath(option.Value));
+                .ToDictionary(option => option.Key, option => option.Value);
             var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-            if (paths.Values.Distinct(pathComparer).Count() != paths.Count)
+            if (paths.Values.Select(Path.GetFullPath).Distinct(pathComparer).Count() != paths.Count)
                 throw new ArgumentException("Each render output requires a different path.");
             using (var renderer = new RenderService())
             {
@@ -63,18 +63,22 @@ try
                 var back = result.BackPreview;
                 if (back is null && (paths.ContainsKey("--out-back-png") || paths.ContainsKey("--dark-sheet")))
                     throw new ArgumentException($"Template {snapshot.TemplateId} has no back preview.");
-                WritePng(paths["--out-png"], result.Preview, result.Template.Dpi);
-                using (var psd = File.Create(paths["--out-psd"]))
-                    PsdWriter.Write(psd, result.Preview, result.Layers, result.Template.Dpi);
+                int dpi = result.Template.Dpi;
+                List<(string Path, Action<Stream> Write)> outputs =
+                [
+                    (paths["--out-png"], s => PngExport.Write(s, result.Preview, dpi)),
+                    (paths["--out-psd"], s => PsdWriter.Write(s, result.Preview, result.Layers, dpi))
+                ];
                 if (paths.TryGetValue("--out-back-png", out var backPath))
-                    WritePng(backPath, back!, result.Template.Dpi);
+                    outputs.Add((backPath, s => PngExport.Write(s, back!, dpi)));
                 if (paths.TryGetValue("--dark-sheet", out var sheetPath))
-                    WritePng(sheetPath, PngExport.DarkSheet(result.Preview, back!), result.Template.Dpi);
+                    outputs.Add((sheetPath, s => PngExport.Write(s, PngExport.DarkSheet(result.Preview, back!), dpi)));
                 if (paths.TryGetValue("--out-promo", out var promoPath))
-                    WritePng(promoPath, renderer.RenderPromo(snapshot, result, assets), result.Template.Dpi);
+                    outputs.Add((promoPath, s => PngExport.Write(s, renderer.RenderPromo(snapshot, result, assets), dpi)));
+                PairedExportWriter.WriteBatch(outputs);
             }
             foreach (string path in paths.Values)
-                Console.WriteLine(path);
+                Console.WriteLine(Path.GetFullPath(path));
             break;
 
         case ["psd", "inspect", var psdFile]:
@@ -93,20 +97,28 @@ try
             using (var stream = File.OpenRead(psdFile))
             {
                 var doc = PsdReader.Read(stream);
+                var outputs = new List<(string Path, Action<Stream> Write)>();
+                void AddPng(string name, RgbaBuffer image)
+                {
+                    var path = Path.Combine(outDir, name);
+                    PairedExportWriter.GuardSource(path, psdFile);
+                    outputs.Add((path, s => PngExport.Write(s, image, (int)Math.Round(doc.HorizontalPpi ?? 600))));
+                }
                 Console.WriteLine($"READ {doc.Width}x{doc.Height} {doc.BitDepth}-bit PPI={doc.HorizontalPpi:F1}x{doc.VerticalPpi:F1} layers={doc.Layers.Count}");
                 for (int i = 0; i < doc.Layers.Count; i++)
                 {
                     var l = doc.Layers[i];
                     Console.WriteLine($"  [{i}] {l.Name}  ({l.Left},{l.Top})-({l.Right},{l.Bottom})  vis={l.Visible} op={l.Opacity} mask={l.HasMask}");
                     if (l.Width > 0 && l.Height > 0)
-                        WritePng(Path.Combine(outDir, $"layer-{i:D2}.png"), l.Image, (int)Math.Round(doc.HorizontalPpi ?? 600));
+                        AddPng($"layer-{i:D2}.png", l.Image);
                 }
                 var split = PsdReader.SplitE2(doc);
                 Console.WriteLine($"SPLIT layers={split.LayerCount} subject={split.PortraitLayerName ?? "none"}");
                 if (split.Portrait is not null)
-                    WritePng(Path.Combine(outDir, "split-portrait.png"), split.Portrait, (int)Math.Round(doc.HorizontalPpi ?? 600));
+                    AddPng("split-portrait.png", split.Portrait);
                 if (split.Background is not null)
-                    WritePng(Path.Combine(outDir, "split-background.png"), split.Background, (int)Math.Round(doc.HorizontalPpi ?? 600));
+                    AddPng("split-background.png", split.Background);
+                PairedExportWriter.WriteBatch(outputs);
             }
             break;
 
@@ -128,7 +140,7 @@ catch (Exception ex) when (ex is ArgumentException or IOException or InvalidData
     or UnauthorizedAccessException or FormatException or OverflowException or InvalidOperationException
     or DllNotFoundException or EntryPointNotFoundException or TypeInitializationException)
 {
-    Console.Error.WriteLine(ex.GetBaseException().Message);
+    Console.Error.WriteLine(ex is PairedExportRollbackException ? ex.Message : ex.GetBaseException().Message);
     return 1;
 }
 
@@ -145,10 +157,4 @@ static Dictionary<string, string> RenderOptions(string[] options)
         || !result.ContainsKey("--name") || !result.ContainsKey("--out-png") || !result.ContainsKey("--out-psd"))
         throw new ArgumentException("render requires --template <id>, --name, --out-png and --out-psd.");
     return result;
-}
-
-static void WritePng(string path, RgbaBuffer buffer, int dpi)
-{
-    using var stream = File.Create(path);
-    PngExport.Write(stream, buffer, dpi);
 }

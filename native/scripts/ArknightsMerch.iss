@@ -77,7 +77,7 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 
 [CustomMessages]
 chinesesimplified.CreateDesktopIcon=创建桌面快捷方式(&D)
-chinesesimplified.RemoveUserDataPrompt=是否同时删除所有用户数据（色板、自定义图库、配置、外部模板与字体缓存），并彻底移除安装文件夹？%n%n选择「是」将完全清除，安装目录与 C 盘零残留。%n选择「否」将保留 user-data 与 external-templates 目录。
+chinesesimplified.RemoveUserDataPrompt=是否同时删除本版本的用户数据和外部模板？%n%n选择「是」会删除 user-data、external-templates、本版本的本地备用目录和旧版缓存，包括恢复副本。请先备份。%n选择「否」将保留这些数据。
 chinesesimplified.ConflictOtherEdition=所选安装目录与另一版本冲突（相同或相互嵌套），请选择独立文件夹。
 chinesesimplified.ConflictUpgradeMove=检测到本版本已安装在：%n%1%n%n为避免产生重复安装残留，请保持原安装目录进行覆盖升级，或先卸载旧版本。
 chinesesimplified.InvalidRemoveDataFlag=无效的 /REMOVEDATA 参数（仅接受 0 或 1）。
@@ -304,9 +304,36 @@ begin
   Result := True;
 end;
 
+function PathAttributes(Path: string): LongWord;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function IsPlainDataTree(const Path: string): Boolean;
+var
+  Entry: TFindRec;
+  Attr: LongWord;
+begin
+  Result := False;
+  Attr := PathAttributes(Path);
+  if (Attr = $FFFFFFFF) or ((Attr and $400) <> 0) then Exit;
+  if FindFirst(AddBackslash(Path) + '*', Entry) then
+  try
+    repeat
+      if (Entry.Name <> '.') and (Entry.Name <> '..') then
+      begin
+        if (Entry.Attributes and $400) <> 0 then Exit;
+        if (Entry.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+          if not IsPlainDataTree(AddBackslash(Path) + Entry.Name) then Exit;
+      end;
+    until not FindNext(Entry);
+  finally
+    FindClose(Entry);
+  end;
+  Result := True;
+end;
+
 procedure DeleteIfExistsTree(const Path: string);
 begin
-  if (Path <> '') and DirExists(Path) then
+  if (Path <> '') and DirExists(Path) and IsPlainDataTree(Path) then
     DelTree(Path, True, True, True);
 end;
 
@@ -327,7 +354,6 @@ begin
     // Remove ONLY app-owned data subtrees; never wipe unrelated files if user chose a shared folder!
     DeleteIfExistsTree(AddBackslash(gUninstallAppDir) + 'user-data');
     DeleteIfExistsTree(AddBackslash(gUninstallAppDir) + 'external-templates');
-    DeleteIfExistsTree(AddBackslash(gUninstallAppDir) + 'assets');
     // Remove install folder itself only when completely empty (Inno also runs dirifempty after unins000 exits).
     if DirExists(gUninstallAppDir) then
       RemoveDir(gUninstallAppDir);

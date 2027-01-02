@@ -6,11 +6,10 @@ using Avalonia.OpenGL;
 using Avalonia.OpenGL.Controls;
 using Merch.Core;
 using Merch.Rendering;
+using Merch.Viewport3D;
 using static Avalonia.OpenGL.GlConsts;
 
 namespace Merch.Desktop.Avalonia;
-
-internal enum AcrylicLayoutMode { Dual, Front, Back }
 
 /// <summary>
 /// Studio-grade hardware-accelerated 3D Acrylic viewer (Avalonia OpenGlControlBase: D3D11/ANGLE on Windows, OpenGL on macOS/Linux).
@@ -128,6 +127,7 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
     private const float ShadowPad = 0.22f;
 
     private string _templateId = "ram";
+    private bool _studioPreset;
     private ContourMeshBuilder.AcrylicSlabMesh? _mesh;
     private AcrylicTexturePrep.SandwichTextures? _sandwich;
     private float _thicknessMm = 4f;
@@ -177,9 +177,10 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
         RequestNextFrameRendering();
     }
 
-    public void SetScene(string templateId, ContourMeshBuilder.AcrylicSlabMesh mesh, AcrylicTexturePrep.SandwichTextures sandwich, float thicknessMm)
+    public void SetScene(TemplateDefinition template, ContourMeshBuilder.AcrylicSlabMesh mesh, AcrylicTexturePrep.SandwichTextures sandwich, float thicknessMm)
     {
-        _templateId = templateId;
+        _templateId = template.Id;
+        _studioPreset = template.UsesStudioPreset;
         _mesh = mesh;
         _sandwich = sandwich;
         _thicknessMm = Math.Clamp(thicknessMm, 1f, 12f);
@@ -542,7 +543,7 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
         RenderSceneToTarget(gl, fb, w, h, _showBackdropShadow);
     }
 
-    private void RenderSceneToTarget(GlInterface gl, int fb, int w, int h, bool showShadow, float? overrideDistance = null)
+    private void RenderSceneToTarget(GlInterface gl, int fb, int w, int h, bool showShadow)
     {
         if (_mesh is null || _sandwich is null || _capVertCount == 0)
         {
@@ -554,7 +555,7 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
         }
 
         // Update true 2-pass separable Gaussian backdrop shadow FBO before binding target framebuffer
-        if (showShadow && _texShadow != 0)
+        if (showShadow && !_studioPreset && _texShadow != 0)
         {
             float sigmaMm = 0.70f + 0.28f * _backdropDistanceMm;
             UpdateBlurredShadow(gl, sigmaMm);
@@ -565,27 +566,27 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
         gl.ClearColor(0f, 0f, 0f, 0f);
         gl.Clear(GlColorBufferBit | GlDepthBufferBit);
 
-        float useDist = overrideDistance ?? _camDistance;
-        float cosP = MathF.Cos(_camPitch);
-        var target = new Vector3(_panX, _panY, 0f);
-        var eye = target + new Vector3(useDist * cosP * MathF.Sin(_camYaw), useDist * MathF.Sin(_camPitch), useDist * cosP * MathF.Cos(_camYaw));
-        var view = Matrix4x4.CreateLookAt(eye, target, Vector3.UnitY);
-        var proj = Matrix4x4.CreatePerspectiveFieldOfView(32f * MathF.PI / 180f, w / (float)h, 1f, 3000f);
+        var camera = AcrylicFraming.Camera(_camYaw, _camPitch, _camDistance, _panX, _panY);
+        var eye = camera.Eye;
+        var view = Matrix4x4.CreateLookAt(eye, camera.Target, camera.Up);
+        var proj = Matrix4x4.CreatePerspectiveFieldOfView(camera.VerticalFovDegrees * MathF.PI / 180f, w / (float)h, 1f, 3000f);
         var vp = view * proj;
 
         float lRad = _lightAngleDeg * MathF.PI / 180f;
         var keyLight = Vector3.Normalize(new Vector3(MathF.Cos(lRad) * 14f, MathF.Sin(lRad) * 14f, 12f));
         var rimLight = Vector3.Normalize(new Vector3(-MathF.Cos(lRad) * 10f, -MathF.Sin(lRad) * 6f, -8f));
 
-        var cards = GetCardInstances();
+        var cards = AcrylicFraming.Cards(_templateId, _layoutMode, _frontAngleDeg, _backAngleDeg);
         float halfZ = _thicknessMm * 0.5f;
 
         gl.Enable(GlDepthTest);
         gl.Enable(GlBlend);
         _glBlendFunc?.Invoke(GlOne, GlOneMinusSrcAlpha);
 
-        // 1. Cast smooth pre-blurred Gaussian shadow onto backdrop plane behind the acrylic cards
-        if (showShadow && _texShadowA != 0)
+        // Studio projects the die-cut ink plane, including the apertures. The padded blur texture
+        // used by native templates would scale the holes out of alignment with this plane.
+        int shadowTexture = _studioPreset ? _texShadow : _texShadowA;
+        if (showShadow && shadowTexture != 0)
         {
             float halfW = _mesh.WidthMm * 0.5f;
             float rotClear = MathF.Max(
@@ -594,7 +595,7 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
             float D = halfZ + rotClear + _backdropDistanceMm;
             float shadowZ = -D;
             float tDist = Math.Clamp((_backdropDistanceMm - 1f) / 39f, 0f, 1f);
-            float shadowAlpha = 0.37f - tDist * 0.19f;
+            float shadowAlpha = _studioPreset ? 0.34f - tDist * 0.20f : 0.37f - tDist * 0.19f;
 
             float sxOff = -keyLight.X / MathF.Max(0.35f, keyLight.Z) * D * 0.40f;
             float syOff = -keyLight.Y / MathF.Max(0.35f, keyLight.Z) * D * 0.40f;
@@ -604,15 +605,18 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
             gl.Disable(GlCullFace); // Allow 180°-rotated back card shadow plane to render!
             gl.UseProgram(_shadowProg);
             gl.ActiveTexture(GlTexture0);
-            gl.BindTexture(GlTexture2D, _texShadowA);
+            gl.BindTexture(GlTexture2D, shadowTexture);
             _glUniform1i?.Invoke(_sTex, 0);
             _glUniform1f?.Invoke(_sAlpha, shadowAlpha);
             gl.BindVertexArray(_vaoFront);
             foreach (var c in cards)
             {
-                var model = Matrix4x4.CreateScale(invInner, invInner, 1f)
-                    * Matrix4x4.CreateRotationY(c.RotRad)
-                    * Matrix4x4.CreateTranslation(c.Pos.X + sxOff, c.Pos.Y + syOff, shadowZ - halfZ);
+                var rotation = Matrix4x4.CreateRotationY(c.RotRad);
+                var model = _studioPreset
+                    ? Matrix4x4.CreateTranslation(0, 0, -_thicknessMm + 0.18f) * rotation
+                        * Matrix4x4.CreateTranslation(c.Pos) * AcrylicFraming.ProjectShadow(keyLight, shadowZ)
+                    : Matrix4x4.CreateScale(invInner, invInner, 1f) * rotation
+                        * Matrix4x4.CreateTranslation(c.Pos.X + sxOff, c.Pos.Y + syOff, shadowZ - halfZ);
                 SetMatrix(gl, _sMvp, model * vp);
                 gl.DrawArrays(GlTriangles, 0, _capVertCount);
             }
@@ -666,6 +670,7 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
             gl.DrawArrays(GlTriangles, 0, _edgeVertCount);
 
             // Inner print sandwich planes: keep backface culling ON (matching Three.js FrontSide/BackSide)
+            float coatZ = _studioPreset ? ContourMeshBuilder.StudioBevelDepth : 0.22f;
             if (viewingFront)
             {
                 DrawCapPass(_vaoBack, _capVertCount, _texBack, 1, -0.18f, 0f, 0f, _sandwich.BackMirrored ? 1f : 0f);
@@ -673,7 +678,7 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
                 DrawCapPass(_vaoFront, _capVertCount, _texMid, 1, -_thicknessMm + 0.18f, 0f, 0f, 0f);
                 DrawCapPass(_vaoFront, _capVertCount, _texGhost, 3, -_thicknessMm + 0.25f, gx, gy, 0f);
                 DrawCapPass(_vaoFront, _capVertCount, _texTop, 2, 0.18f, 0f, 0f, 0f);
-                DrawCapPass(_vaoFrontBev, _capBevVertCount, 0, 4, 0.22f, 0f, 0f, 0f);
+                DrawCapPass(_vaoFrontBev, _capBevVertCount, 0, 4, coatZ, 0f, 0f, 0f);
             }
             else
             {
@@ -681,7 +686,7 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
                 DrawCapPass(_vaoFront, _capVertCount, _texMid, 1, -_thicknessMm + 0.18f, 0f, 0f, 0f);
                 DrawCapPass(_vaoFront, _capVertCount, _texWhiteInk, 1, -_thicknessMm + 0.12f, 0f, 0f, 0f);
                 DrawCapPass(_vaoBack, _capVertCount, _texBack, 1, -0.18f, 0f, 0f, _sandwich.BackMirrored ? 1f : 0f);
-                DrawCapPass(_vaoBack, _capVertCount, 0, 4, -0.22f, 0f, 0f, 0f);
+                DrawCapPass(_vaoBack, _capVertCount, 0, 4, -coatZ, 0f, 0f, 0f);
             }
         }
 
@@ -703,51 +708,6 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
             gl.BindVertexArray(vao);
             gl.DrawArrays(GlTriangles, 0, vertCount);
         }
-    }
-
-    private List<(Vector3 Pos, float RotRad)> GetCardInstances()
-    {
-        float fRad = _frontAngleDeg * MathF.PI / 180f;
-        float bRad = MathF.PI + _backAngleDeg * MathF.PI / 180f;
-        var list = new List<(Vector3, float)>(2);
-        if (_layoutMode == AcrylicLayoutMode.Front)
-            list.Add((Vector3.Zero, fRad));
-        else if (_layoutMode == AcrylicLayoutMode.Back)
-            list.Add((Vector3.Zero, bRad));
-        else
-        {
-            if (_templateId is "card" or "nameplate")
-            {
-                list.Add((new Vector3(0f, 30.5f, 0f), fRad));
-                list.Add((new Vector3(0f, -30.5f, 0f), bRad));
-            }
-            else if (_templateId == "floppy")
-            {
-                list.Add((new Vector3(-52.5f, 0f, 0f), fRad));
-                list.Add((new Vector3(52.5f, 0f, 0f), bRad));
-            }
-            else if (_templateId == "hangtag")
-            {
-                list.Add((new Vector3(-48.5f, 0f, 0f), fRad));
-                list.Add((new Vector3(48.5f, 0f, 0f), bRad));
-            }
-            else if (_templateId == "badge")
-            {
-                list.Add((new Vector3(-33.0f, 0f, 0f), fRad));
-                list.Add((new Vector3(33.0f, 0f, 0f), bRad));
-            }
-            else if (_templateId is "pass1" or "pass2" or "endfield" or "elite" or "as25" or "skinpass")
-            {
-                list.Add((new Vector3(-31.0f, 0f, 0f), fRad));
-                list.Add((new Vector3(31.0f, 0f, 0f), bRad));
-            }
-            else
-            {
-                list.Add((new Vector3(-27.5f, 0f, 0f), fRad));
-                list.Add((new Vector3(27.5f, 0f, 0f), bRad));
-            }
-        }
-        return list;
     }
 
     private RgbaBuffer RenderToOffscreenFbo(GlInterface gl, int size, bool showShadow)
@@ -778,9 +738,7 @@ internal sealed class AcrylicGlControl : OpenGlControlBase
             if (status != GlFramebufferComplete)
                 throw new InvalidOperationException($"Offscreen FBO incomplete: 0x{status:X}");
 
-            float vpAspect = Bounds.Height > 1 ? (float)(Bounds.Width / Bounds.Height) : 1f;
-            float exportDist = vpAspect > 1.02f ? _camDistance * MathF.Min(vpAspect, 1.8f) : _camDistance;
-            RenderSceneToTarget(gl, fbo, size, size, showShadow, overrideDistance: exportDist);
+            RenderSceneToTarget(gl, fbo, size, size, showShadow);
 
             var raw = new byte[size * size * 4];
             var pxH = GCHandle.Alloc(raw, GCHandleType.Pinned);

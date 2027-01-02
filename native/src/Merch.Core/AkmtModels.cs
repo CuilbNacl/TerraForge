@@ -27,9 +27,13 @@ public sealed record AkmtManifest
     [JsonPropertyName("supportsDualBottomColors")] public bool SupportsDualBottomColors { get; init; }
     [JsonPropertyName("supportsBackBadgeTransform")] public bool SupportsBackBadgeTransform { get; init; }
     [JsonPropertyName("supportsFactionText")] public bool SupportsFactionText { get; init; }
+    [JsonIgnore] public string? StudioPreset { get; init; }
+    [JsonIgnore] public IReadOnlyList<AkmtFontSpec> Fonts { get; init; } = [];
     [JsonPropertyName("layers")] public List<AkmtLayerSpec> Layers { get; init; } = [];
     [JsonPropertyName("promo")] public AkmtPromoSpec? Promo { get; init; }
 }
+
+public sealed record AkmtFontSpec(string Family, string Asset, string? Weight, string? Stretch);
 
 public sealed record AkmtPromoSpec
 {
@@ -89,6 +93,7 @@ public sealed record AkmtLayerSpec
     [JsonPropertyName("weight")] public float Weight { get; init; } = 700f;
     [JsonPropertyName("widthAxis")] public float WidthAxis { get; init; } = 100f;
     [JsonPropertyName("trackingEm")] public float TrackingEm { get; init; }
+    [JsonIgnore] public float? TextBoxLineHeight { get; init; }
     [JsonPropertyName("align")] public string Align { get; init; } = "left";
     [JsonPropertyName("opacity")] public float Opacity { get; init; } = 1f;
     [JsonPropertyName("uppercase")] public bool Uppercase { get; init; }
@@ -120,6 +125,9 @@ public sealed record AkmtTemplatePackage(
     AkmtManifest Manifest,
     IReadOnlyDictionary<string, byte[]> Assets)
 {
+    // Identity of the bytes actually loaded, independent of later edits to SourcePath.
+    internal string? ArchiveDigest { get; init; }
+
     public TemplateDefinition ToDefinition()
     {
         int w = Math.Clamp(Manifest.Width, 64, 8192);
@@ -141,6 +149,13 @@ public sealed record AkmtTemplatePackage(
             ThicknessMm: Math.Clamp(Manifest.ThicknessMm, 0.5, 20),
             Dpi: dpi,
             PrivateFonts: [],
-            ContourId: string.IsNullOrWhiteSpace(Manifest.Contour) ? null : Manifest.Contour.Trim());
+            ContourId: Manifest.StudioPreset is { } preset ? TemplateContours.ResolveStudioPreset(preset)
+                : string.IsNullOrWhiteSpace(Manifest.Contour) ? null : Manifest.Contour.Trim())
+        {
+            UsesStudioPreset = Manifest.StudioPreset is not null,
+            // Layered passes with a linked background use the same full-height frame on both sides.
+            FullHeightPortrait = Manifest.SplitFrontLayers && Manifest.SupportsBackground
+                && string.Equals(Manifest.Contour?.Trim(), "pass", StringComparison.OrdinalIgnoreCase)
+        };
     }
 }

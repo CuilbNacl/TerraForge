@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Merch.Core;
 
 namespace Merch.Desktop.Avalonia;
 
@@ -32,6 +33,7 @@ internal sealed class LivePortraitStageControl : Control
     private double _portraitOpacity = 1.0;
     private bool _flipH;
     private bool _flipV;
+    private PortraitCrop? _crop;
 
     public LivePortraitStageControl()
     {
@@ -65,7 +67,7 @@ internal sealed class LivePortraitStageControl : Control
     }
 
     public void ShowLiveDrag(int docW, int docH, double x, double y, double w, double h,
-        double angleDeg, bool flipH, bool flipV, bool layered, Rect? linkedBackgroundRect = null, double portraitOpacity = 1.0)
+        double angleDeg, bool flipH, bool flipV, bool layered, Rect? linkedBackgroundRect = null, double portraitOpacity = 1.0, PortraitCrop? crop = null)
     {
         if (_portraitProxyBmp is null || docW <= 0 || docH <= 0 || !double.IsFinite(x + y + w + h) || w <= 0 || h <= 0)
             return;
@@ -76,7 +78,7 @@ internal sealed class LivePortraitStageControl : Control
             || Math.Abs(_portraitW - w) > 0.01 || Math.Abs(_portraitH - h) > 0.01
             || Math.Abs(_portraitAngleDeg - angleDeg) > 0.01 || Math.Abs(_portraitOpacity - clampedOp) > 0.001
             || _flipH != flipH || _flipV != flipV
-            || _linkedBackgroundRect != linkedBackgroundRect;
+            || _linkedBackgroundRect != linkedBackgroundRect || _crop != crop;
 
         _liveDrag = true;
         _layered = layered && _underlayBmp is not null && _overlayBmp is not null;
@@ -91,6 +93,7 @@ internal sealed class LivePortraitStageControl : Control
         _flipH = flipH;
         _flipV = flipV;
         _linkedBackgroundRect = linkedBackgroundRect;
+        _crop = crop;
 
         if (changed) InvalidateVisual();
     }
@@ -148,7 +151,13 @@ internal sealed class LivePortraitStageControl : Control
         var proxy = _portraitProxyBmp;
         var src = new Rect(0, 0, proxy.PixelSize.Width, proxy.PixelSize.Height);
         var portraitRect = new Rect(-dw * 0.5, -dh * 0.5, dw, dh);
-
+        if (_crop is { IsValid: true } crop)
+        {
+            Rect Slice(Rect box) => new(box.X + box.Width * crop.Left, box.Y + box.Height * crop.Top,
+                box.Width * (crop.Right - crop.Left), box.Height * (crop.Bottom - crop.Top));
+            src = Slice(src);
+            portraitRect = Slice(portraitRect);
+        }
         if (_portraitOpacity > 0.001)
         {
             if (_layered && _maskBrush is { } mask)

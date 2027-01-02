@@ -27,16 +27,17 @@ internal enum AcrylicBgMode { Contour, Solid, Transparent, Image }
 /// - GPU GL FBO exports guaranteeing 100% visual consistency with viewport preview (CPU fallback if GL unavailable)
 /// - Hit-testable _viewport Border owning ALL pointer/wheel/pan events cleanly
 /// </summary>
-internal sealed class Acrylic3DView : UserControl
+internal sealed partial class Acrylic3DView : UserControl
 {
     private readonly AcrylicGlControl _glControl = new();
     private readonly AcrylicSoftwareRenderer _cpuRenderer = new();
     private readonly Image _bgImage = new() { Stretch = Stretch.UniformToFill, IsHitTestVisible = false };
     private readonly Image _cpuImage = new() { Stretch = Stretch.Uniform, IsVisible = false, IsHitTestVisible = false };
+    internal Control Toolbar => _toolbar;
     private readonly Border _toolbar = new() { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(12, 8) };
-    private readonly Border _viewport = new() { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), ClipToBounds = true, Cursor = new Cursor(StandardCursorType.Hand) };
-    private readonly TextBlock _hintPill = new() { FontSize = 11, Padding = new Thickness(10, 4) };
-    private readonly Border _hintBorder = new() { CornerRadius = new CornerRadius(6), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 10), IsHitTestVisible = false };
+    private readonly Border _viewport = new() { BorderThickness = new Thickness(1), CornerRadius = UiMetrics.Panel, ClipToBounds = true, Cursor = new Cursor(StandardCursorType.Hand) };
+    private readonly TextBlock _hintPill = new() { FontSize = UiTypography.Small, Padding = new Thickness(10, 4) };
+    private readonly Border _hintBorder = new() { CornerRadius = UiMetrics.Toolbar, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 10), IsHitTestVisible = false };
 
     // Row 1 controls
     private readonly Button _modeDual = new();
@@ -46,18 +47,18 @@ internal sealed class Acrylic3DView : UserControl
     private readonly Button _presetEdge = new();
     private readonly Button _presetFlat = new();
     private readonly Slider _thicknessSlider = new() { Minimum = 1.0, Maximum = 10.0, Value = 4.0, Width = 84, TickFrequency = 0.5, IsSnapToTickEnabled = true };
-    private readonly TextBlock _thicknessLbl = new() { FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _thicknessLbl = new() { FontSize = UiTypography.Small, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _syncBtn = new();
     private readonly Slider _frontAngleSlider = new() { Minimum = 0, Maximum = 360, Value = 0, Width = 78 };
-    private readonly TextBlock _frontAngleLbl = new() { FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _frontAngleLbl = new() { FontSize = UiTypography.Small, VerticalAlignment = VerticalAlignment.Center };
     private readonly Slider _backAngleSlider = new() { Minimum = 0, Maximum = 360, Value = 0, Width = 78 };
-    private readonly TextBlock _backAngleLbl = new() { FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _backAngleLbl = new() { FontSize = UiTypography.Small, VerticalAlignment = VerticalAlignment.Center };
     private readonly Slider _backdropSlider = new() { Minimum = 1, Maximum = 40, Value = 8, Width = 78 };
-    private readonly TextBlock _backdropLbl = new() { FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _backdropLbl = new() { FontSize = UiTypography.Small, VerticalAlignment = VerticalAlignment.Center };
     private readonly Slider _lightSlider = new() { Minimum = 0, Maximum = 360, Value = 135, Width = 78 };
-    private readonly TextBlock _lightLbl = new() { FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _lightLbl = new() { FontSize = UiTypography.Small, VerticalAlignment = VerticalAlignment.Center };
     private readonly Slider _brightSlider = new() { Minimum = 20, Maximum = 140, Value = 30, Width = 78 };
-    private readonly TextBlock _brightLbl = new() { FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _brightLbl = new() { FontSize = UiTypography.Small, VerticalAlignment = VerticalAlignment.Center };
     private readonly List<TextBox> _sliderBoxes = [];
     private TextBox? _backAngleBox;
 
@@ -71,9 +72,9 @@ internal sealed class Acrylic3DView : UserControl
     private readonly Button _autoRotBtn = new();
     private readonly Button _exportTransBtn = new() { IsEnabled = false };
     private readonly Button _exportPromoBtn = new() { IsEnabled = false };
-    private readonly TextBlock _backendText = new() { FontSize = 10.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-    private readonly Border _backendBadge = new() { CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 2), VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _statusInline = new() { FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _backendText = new() { FontSize = UiTypography.Caption, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Border _backendBadge = new() { CornerRadius = UiMetrics.Field, Padding = new Thickness(6, 2), VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _statusInline = new() { FontSize = UiTypography.Caption, VerticalAlignment = VerticalAlignment.Center };
 
     // Grouped pill boxes for styling
     private Border _layoutBox = null!;
@@ -110,6 +111,9 @@ internal sealed class Acrylic3DView : UserControl
     // Camera state shared across GPU, CPU fallback, and FBO export
     private float _camYaw = 0.09f; // Hero 5° right azimuth matching v1.6!
     private float _camPitch = 0.04f;
+    private readonly WheelMotion _distanceWheel = new();
+    private Task? _cpuFrame;
+    private int _queuedWheelSize;
     private float _camDistance = 240f;
     private float _panX, _panY;
     private bool _dragging;
@@ -150,6 +154,7 @@ internal sealed class Acrylic3DView : UserControl
         row2.Children.Add(_autoRotBtn);
         row2.Children.Add(_exportTransBtn);
         row2.Children.Add(_exportPromoBtn);
+        row2.Children.Add(_proofBtn);
         row2.Children.Add(_backendBadge);
         row2.Children.Add(_statusInline);
 
@@ -162,18 +167,19 @@ internal sealed class Acrylic3DView : UserControl
         host.Children.Add(_cpuImage);
         host.Children.Add(_hintBorder);
         _viewport.Child = host;
+        ConfigureNavigation();
 
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
         root.Children.Add(_toolbar);
         var pad = new Grid { Margin = new Thickness(12) };
         pad.Children.Add(_viewport);
+        pad.Children.Add(_navigation);
         Grid.SetRow(pad, 1);
         root.Children.Add(pad);
         Content = root;
 
         WireEvents();
         ApplyThemeAndLanguage(theme, english);
-        UpdateLabels();
         UpdateActiveStyles();
     }
 
@@ -181,14 +187,16 @@ internal sealed class Acrylic3DView : UserControl
     {
         var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
         foreach (var b in btns) sp.Children.Add(b);
-        return new Border { CornerRadius = new CornerRadius(7), BorderThickness = new Thickness(1), Padding = new Thickness(2), Child = sp };
+        return new Border { CornerRadius = UiMetrics.Selector, BorderThickness = new Thickness(1), Padding = new Thickness(2), Child = sp };
     }
 
     private Control Pair(TextBlock lbl, Slider slider, Func<double, string> format, double width = 44)
     {
+        // Keep Fluent's full track height and trim only the surrounding whitespace.
+        slider.Margin = new Thickness(0, -8, 0, -8);
         var box = UiTheme.CreateEditableSliderBox(slider, format, displayScale: 1.0, width: width, fontSize: 10.5);
         _sliderBoxes.Add(box);
-        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Children = { lbl, box, slider } };
+        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Children = { lbl, box, new Border { ClipToBounds = true, Child = slider } } };
     }
 
     private void WireEvents()
@@ -204,6 +212,7 @@ internal sealed class Acrylic3DView : UserControl
         DetachedFromVisualTree += (_, _) =>
         {
             _detached = true;
+            _bgRev++;
             Interlocked.Increment(ref _prepRev);
             _spacePressed = false;
             _autoTimer.Stop();
@@ -217,6 +226,10 @@ internal sealed class Acrylic3DView : UserControl
         };
         AttachedToVisualTree += (_, _) => _detached = false;
 
+        _distanceWheel.Interrupted = () =>
+        {
+            if (_useCpuFallback && !_detached && IsEffectivelyVisible) RenderCpuFallback(768);
+        };
         _viewport.Focusable = true;
         _viewport.FocusAdorner = null;
         _viewport.PointerPressed += (_, e) =>
@@ -232,6 +245,13 @@ internal sealed class Acrylic3DView : UserControl
                 return;
             }
             if (!props.IsLeftButtonPressed) return;
+            if (e.ClickCount == 2)
+            {
+                if (!_toolbar.IsVisible) ProofRequested?.Invoke();
+                else ResetView();
+                e.Handled = true;
+                return;
+            }
             _dragging = true;
             _lastPos = e.GetPosition(_viewport);
             e.Pointer.Capture(_viewport);
@@ -272,9 +292,14 @@ internal sealed class Acrylic3DView : UserControl
         };
         _viewport.PointerWheelChanged += (_, e) =>
         {
-            _camDistance = Math.Clamp(_camDistance * (e.Delta.Y > 0 ? 0.90f : 1.11f), 55f, 1400f);
-            PushCamera(isDragging: false);
+            if (e.Delta.Y == 0 || !double.IsFinite(e.Delta.Y)) return;
             e.Handled = true;
+            if (_dragging || _panning || _exporting) return;
+            _distanceWheel.Zoom(_viewport, e, _camDistance, .90, 55, 1400, (distance, done) =>
+            {
+                _camDistance = (float)distance;
+                PushCamera(isDragging: !done, wheel: true);
+            });
         };
 
         _glControl.FallbackRequired += () =>
@@ -303,22 +328,20 @@ internal sealed class Acrylic3DView : UserControl
             _backAngleSlider.IsEnabled = !_syncAngles;
             if (_backAngleBox is not null) _backAngleBox.IsEnabled = !_syncAngles;
             UpdateActiveStyles();
-            UpdateLabels();
             PushParams();
         };
 
-        _thicknessSlider.ValueChanged += (_, _) => { if (!_suppressUi) { UpdateLabels(); RebuildMeshForThickness(); } };
+        _thicknessSlider.ValueChanged += (_, _) => { if (!_suppressUi) RebuildMeshForThickness(); };
         _frontAngleSlider.ValueChanged += (_, _) =>
         {
             if (_suppressUi) return;
             if (_syncAngles) { _suppressUi = true; _backAngleSlider.Value = _frontAngleSlider.Value; _suppressUi = false; }
-            UpdateLabels();
             PushParams();
         };
-        _backAngleSlider.ValueChanged += (_, _) => { if (!_suppressUi) { UpdateLabels(); PushParams(); } };
-        _backdropSlider.ValueChanged += (_, _) => { if (!_suppressUi) { UpdateLabels(); PushParams(); } };
-        _lightSlider.ValueChanged += (_, _) => { if (!_suppressUi) { UpdateLabels(); PushParams(); } };
-        _brightSlider.ValueChanged += (_, _) => { if (!_suppressUi) { UpdateLabels(); PushParams(); } };
+        _backAngleSlider.ValueChanged += (_, _) => { if (!_suppressUi) PushParams(); };
+        _backdropSlider.ValueChanged += (_, _) => { if (!_suppressUi) PushParams(); };
+        _lightSlider.ValueChanged += (_, _) => { if (!_suppressUi) PushParams(); };
+        _brightSlider.ValueChanged += (_, _) => { if (!_suppressUi) PushParams(); };
 
         // Row 2 buttons
         _bgContourBtn.Click += (_, _) => { _bgMode = AcrylicBgMode.Contour; UpdateActiveStyles(); RefreshBackground(); PushParams(); };
@@ -336,14 +359,13 @@ internal sealed class Acrylic3DView : UserControl
         };
         _autoTimer.Tick += (_, _) =>
         {
-            if (!_autoRotate || !IsVisible) return;
+            if (!_autoRotate || !IsVisible || _exporting || _dragging || _panning) return;
             _suppressUi = true;
             double f = (_frontAngleSlider.Value + 0.6) % 360.0;
             double b = _syncAngles ? f : (_backAngleSlider.Value + 0.6) % 360.0;
             _frontAngleSlider.Value = f;
             _backAngleSlider.Value = b;
             _suppressUi = false;
-            UpdateLabels();
             PushParams();
         };
 
@@ -353,77 +375,35 @@ internal sealed class Acrylic3DView : UserControl
 
     private void SetPreset(string preset)
     {
+        _distanceWheel.Stop();
         _panX = _panY = 0f;
-        float dist = ComputeFitDistance();
-        if (preset == "hero")
-        {
-            _camYaw = 0.09f; // 5° right azimuth (tilts slightly left like v1.6)
-            _camPitch = 0.04f;
-            _camDistance = dist;
-        }
-        else if (preset == "edge")
-        {
-            _camYaw = 0.56f;
-            _camPitch = 0.14f;
-            _camDistance = dist * 0.92f;
-        }
-        else
-        {
-            _camYaw = 0f;
-            _camPitch = 0f;
-            _camDistance = dist * 0.96f;
-        }
+        (_camYaw, _camPitch, _camDistance) = AcrylicFraming.Preset(_source?.Template.Id ?? "", _layoutMode, preset);
         PushCamera(false);
-    }
-
-    private float ComputeFitDistance()
-    {
-        if (_source is null) return 240f;
-        float wMm = (float)(_source.Template.ArtboardW * ContourMeshBuilder.PtToMm);
-        float hMm = (float)(_source.Template.ArtboardH * ContourMeshBuilder.PtToMm);
-        bool isStacked = _source.Template.Id is "card" or "nameplate";
-        float sceneW = _layoutMode == AcrylicLayoutMode.Dual ? (isStacked ? wMm : wMm * 2.15f) : wMm;
-        float sceneH = _layoutMode == AcrylicLayoutMode.Dual ? (isStacked ? hMm * 2.15f : hMm) : hMm;
-
-        float aspect = _viewport.Bounds.Height > 1 ? (float)(_viewport.Bounds.Width / _viewport.Bounds.Height) : 1.55f;
-        float tanHalf = MathF.Tan(32f * MathF.PI / 360f);
-        float dV = (sceneH * 0.5f) / (tanHalf * 0.80f);
-        float dH = (sceneW * 0.5f) / (tanHalf * MathF.Max(0.5f, aspect) * 0.80f);
-        return Math.Clamp(MathF.Max(dV, dH) + 12f, 80f, 1400f);
     }
 
     private void RebuildMeshForThickness()
     {
         if (_source is null) return;
-        float tMm = (float)_thicknessSlider.Value;
-        var src = _source;
-        bool hole = _nameplateHasHole;
-        int myRev = Interlocked.Increment(ref _prepRev);
-        _ = Task.Run(() =>
-        {
-            var contour = TemplateContours.ForTemplate(src.Template.Id, (float)src.Template.ArtboardW, (float)src.Template.ArtboardH, hole, tMm, src.Template.ContourId);
-            var mesh = ContourMeshBuilder.Build(contour, tMm);
-            var sandwich = AcrylicTexturePrep.Prepare(src, 1536, tMm);
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (myRev != _prepRev) return;
-                _currentMesh = mesh;
-                _currentSandwich = sandwich;
-                _glControl.SetScene(src.Template.Id, mesh, sandwich, tMm);
-                Volatile.Write(ref _readyRev, myRev);
-                PushParams();
-            });
-        });
+        PrepareScene(_source);
     }
 
-    private void PushCamera(bool isDragging)
+    private void PushCamera(bool isDragging, bool wheel = false)
     {
+        Interlocked.Increment(ref _viewVersion);
+        UpdateReadout();
+        // Let a CPU preview finish instead of starving the renderer on a high-refresh display.
+        if (wheel && _useCpuFallback && _cpuFrame is { IsCompleted: false } && _cpuCts is { IsCancellationRequested: false })
+        {
+            _queuedWheelSize = isDragging ? 384 : 768;
+            return;
+        }
         if (_useCpuFallback) RenderCpuFallback(isDragging ? 384 : 768);
         else _glControl.SetCamera(_camYaw, _camPitch, _camDistance, _panX, _panY);
     }
 
     private void PushParams()
     {
+        Interlocked.Increment(ref _viewVersion);
         float exposure = (float)(_brightSlider.Value / 50.0); // 50% slider => 1.0 neutral studio gain
         bool showShadow = _bgMode != AcrylicBgMode.Transparent;
         _glControl.SetParams(_layoutMode, (float)_thicknessSlider.Value, (float)_backdropSlider.Value,
@@ -437,15 +417,19 @@ internal sealed class Acrylic3DView : UserControl
         _english = english;
         _toolbar.Background = theme.Panel;
         _toolbar.BorderBrush = theme.Border;
+        _viewport.CornerRadius = theme.FrameRadius(UiMetrics.Panel);
+        _hintBorder.CornerRadius = theme.FrameRadius(UiMetrics.Toolbar);
+        _backendBadge.CornerRadius = theme.FrameRadius(UiMetrics.Field);
         _viewport.BorderBrush = theme.Border;
-        _hintBorder.Background = new SolidColorBrush(Color.FromArgb(190, 15, 19, 26));
-        _hintPill.Foreground = Brush.Parse("#e2e8f0");
+        _hintBorder.Background = _theme.Editor.ViewportHintBackground;
+        _hintPill.Foreground = _theme.Editor.ViewportHintText;
         _hintPill.Text = I18n.T(english,
-            "左键拖拽 360° 旋转 · 滚轮缩放 · 按住空格+左键（或中键）平移",
-            "Left-drag to orbit · Scroll to zoom · Space/Middle drag to pan");
+            "拖动旋转 · 滚轮缩放 · 空格或中键平移 · 双击复位",
+            "Drag to orbit · Scroll to zoom · Space/Middle to pan · Double-click to reset");
 
         foreach (var box in new[] { _layoutBox, _bgBox, _toneBox })
         {
+            box.CornerRadius = theme.FrameRadius(UiMetrics.Selector);
             box.Background = theme.InputBg;
             box.BorderBrush = theme.Border;
         }
@@ -454,6 +438,7 @@ internal sealed class Acrylic3DView : UserControl
         foreach (var sb in _sliderBoxes)
             UiTheme.StyleSliderBox(sb, theme);
 
+        StyleNavigation();
         _modeDual.Content = I18n.T(english, "正反双面", "Dual");
         _modeFront.Content = I18n.T(english, "仅正面", "Front");
         _modeBack.Content = I18n.T(english, "仅背面", "Back");
@@ -468,12 +453,14 @@ internal sealed class Acrylic3DView : UserControl
         _toneLightBtn.Content = I18n.T(english, "亮色", "Light");
         _toneDarkBtn.Content = I18n.T(english, "暗色", "Dark");
         _autoRotBtn.Content = I18n.T(english, "↻ 旋转", "↻ Spin");
-        _exportTransBtn.Content = I18n.T(english, "↓ 透明底 PNG", "↓ Trans PNG");
-        _exportPromoBtn.Content = I18n.T(english, "↓ 导出 3D 宣传图", "↓ Export 3D Promo");
+        theme.CommandLabel(_exportTransBtn, theme.IsIndustrial ? I18n.T(english, "透明底 PNG", "Trans PNG")
+            : I18n.T(english, "↓ 透明底 PNG", "↓ Trans PNG"), WorkbenchIcon.Export);
+        theme.CommandLabel(_exportPromoBtn, theme.IsIndustrial ? I18n.T(english, "导出 3D 宣传图", "Export 3D Promo")
+            : I18n.T(english, "↓ 导出 3D 宣传图", "↓ Export 3D Promo"), WorkbenchIcon.Export);
 
         foreach (var b in new[] { _presetHero, _presetEdge, _presetFlat, _exportTransBtn })
-            UiTheme.StyleButton(b, theme.PanelAlt, theme.Text, theme.Border, fontSize: 11, padding: new Thickness(9, 4));
-        UiTheme.StyleButton(_exportPromoBtn, theme.Accent, theme.AccentInk, theme.Accent, fontSize: 11, weight: FontWeight.Bold, padding: new Thickness(11, 4));
+            theme.StyleViewportTool(b);
+        theme.StyleViewportExport(_exportPromoBtn);
 
         _backendBadge.Background = theme.AccentTint;
         _backendBadge.BorderBrush = theme.AccentTintBorder;
@@ -509,24 +496,13 @@ internal sealed class Acrylic3DView : UserControl
         StylePill(_bgCustomBtn, _bgMode == AcrylicBgMode.Image);
         StylePill(_toneLightBtn, !_darkTone);
         StylePill(_toneDarkBtn, _darkTone);
-        UiTheme.StyleButton(_syncBtn,
-            _syncAngles ? _theme.Accent : _theme.PanelAlt,
-            _syncAngles ? _theme.AccentInk : _theme.Text,
-            _syncAngles ? _theme.Accent : _theme.Border,
-            fontSize: 11, weight: _syncAngles ? FontWeight.Bold : FontWeight.SemiBold, padding: new Thickness(9, 4));
-        UiTheme.StyleButton(_autoRotBtn,
-            _autoRotate ? _theme.Accent : _theme.PanelAlt,
-            _autoRotate ? _theme.AccentInk : _theme.Text,
-            _autoRotate ? _theme.Accent : _theme.Border,
-            fontSize: 11, weight: _autoRotate ? FontWeight.Bold : FontWeight.SemiBold, padding: new Thickness(9, 4));
+        _theme.StyleViewportToggle(_syncBtn, _syncAngles);
+        _theme.StyleViewportToggle(_autoRotBtn, _autoRotate);
     }
 
     private void StylePill(Button b, bool active)
     {
-        if (active)
-            UiTheme.StyleButton(b, _theme.Accent, _theme.AccentInk, _theme.Accent, fontSize: 11, weight: FontWeight.Bold, padding: new Thickness(8, 3), radius: 5);
-        else
-            UiTheme.StyleButton(b, Brushes.Transparent, _theme.Muted, Brushes.Transparent, fontSize: 11, weight: FontWeight.SemiBold, padding: new Thickness(8, 3), radius: 5);
+        _theme.StyleViewportMode(b, active);
     }
 
     private void UpdateBackendBadge()
@@ -539,7 +515,10 @@ internal sealed class Acrylic3DView : UserControl
     public void InvalidateResult(string? message = null)
     {
         Interlocked.Increment(ref _prepRev);
+        _distanceWheel.Stop();
         _source = null;
+        _cpuCts?.Cancel();
+        _proofBtn.IsEnabled = false;
         _exportTransBtn.IsEnabled = _exportPromoBtn.IsEnabled = false;
         if (!string.IsNullOrWhiteSpace(message))
             _statusInline.Text = message;
@@ -547,19 +526,21 @@ internal sealed class Acrylic3DView : UserControl
 
     public void SetSource(RenderResult? source, string assetsRoot, string themeHex, bool nameplateHasHole = true, bool resetCamera = false, int mainRevision = 0)
     {
+        if (!resetCamera && !_detached && !_exporting && CanPreview && ReferenceEquals(_source, source)
+            && _sourceMainRevision == mainRevision && _assetsRoot == assetsRoot && _themeHex == themeHex
+            && _nameplateHasHole == nameplateHasHole && _currentMesh is not null && _currentSandwich is not null)
+        {
+            // Request a frame after becoming visible without uploading the same textures again.
+            PushParams();
+            return;
+        }
+        _distanceWheel.Stop();
         _source = source;
         _sourceMainRevision = mainRevision;
         _assetsRoot = assetsRoot;
         _themeHex = string.IsNullOrWhiteSpace(themeHex) ? "#dce16a" : themeHex;
         _nameplateHasHole = nameplateHasHole;
-        if (source is null)
-        {
-            _exportTransBtn.IsEnabled = _exportPromoBtn.IsEnabled = false;
-            return;
-        }
-
-        _exportTransBtn.IsEnabled = _exportPromoBtn.IsEnabled = false;
-        int myRev = Interlocked.Increment(ref _prepRev);
+        if (source is null) { InvalidateResult(); return; }
         bool templateChanged = !string.Equals(_initializedTemplateId, source.Template.Id, StringComparison.OrdinalIgnoreCase);
         float tMm = (float)source.Template.ThicknessMm;
         if (templateChanged)
@@ -570,31 +551,42 @@ internal sealed class Acrylic3DView : UserControl
             _frontAngleSlider.Value = 0;
             _backAngleSlider.Value = 0;
             _suppressUi = false;
-            UpdateLabels();
         }
-        bool shouldResetView = templateChanged || resetCamera;
+        RefreshBackground();
+        PrepareScene(source);
+        if (templateChanged || resetCamera) SetPreset("hero");
+    }
+
+    private readonly SemaphoreSlim _sceneGate = new(1, 1);
+
+    private void PrepareScene(RenderResult source)
+    {
+        _proofBtn.IsEnabled = _exportTransBtn.IsEnabled = _exportPromoBtn.IsEnabled = false;
+        _cpuCts?.Cancel();
+        int myRev = Interlocked.Increment(ref _prepRev);
         float useThick = (float)_thicknessSlider.Value;
         bool hole = _nameplateHasHole;
-        _statusInline.Text = "";
-
-        RefreshBackground();
-
-        _ = Task.Run(() =>
+        _statusInline.Text = I18n.T(_english, "准备 3D…", "Preparing 3D…");
+        _ = Task.Run(async () =>
         {
+            // Skip obsolete thickness edits before allocating another texture set.
+            await _sceneGate.WaitAsync().ConfigureAwait(false);
             try
             {
-                var contour = TemplateContours.ForTemplate(source.Template.Id, (float)source.Template.ArtboardW, (float)source.Template.ArtboardH, hole, useThick, source.Template.ContourId);
-                var mesh = ContourMeshBuilder.Build(contour, useThick);
+                if (myRev != Volatile.Read(ref _prepRev)) return;
+                var contour = TemplateContours.ForTemplate(source.Template, hole, useThick);
+                var mesh = ContourMeshBuilder.Build(contour, useThick, source.Template.UsesStudioPreset);
                 var sandwich = AcrylicTexturePrep.Prepare(source, 1536, useThick);
                 Dispatcher.UIThread.Post(() =>
                 {
                     if (myRev != _prepRev) return;
                     _currentMesh = mesh;
                     _currentSandwich = sandwich;
-                    _glControl.SetScene(source.Template.Id, mesh, sandwich, useThick);
+                    _glControl.SetScene(source.Template, mesh, sandwich, useThick);
                     Volatile.Write(ref _readyRev, myRev);
                     _exportTransBtn.IsEnabled = _exportPromoBtn.IsEnabled = !_exporting;
-                    if (shouldResetView) SetPreset("hero");
+                    _statusInline.Text = "";
+                    _proofBtn.IsEnabled = true;
                     PushParams();
                 });
             }
@@ -607,6 +599,7 @@ internal sealed class Acrylic3DView : UserControl
                     _statusInline.Text = ex.GetBaseException().Message;
                 });
             }
+            finally { _sceneGate.Release(); }
         });
     }
 
@@ -698,24 +691,15 @@ internal sealed class Acrylic3DView : UserControl
 
     private void RenderCpuFallback(int size)
     {
-        if (_source is null) return;
-        float wMm = (float)(_source.Template.ArtboardW * ContourMeshBuilder.PtToMm);
-        float hMm = (float)(_source.Template.ArtboardH * ContourMeshBuilder.PtToMm);
-        float tMm = (float)_thicknessSlider.Value;
-        float cosP = MathF.Cos(_camPitch);
-        var eye = new Vector3(_camDistance * cosP * MathF.Sin(_camYaw), _camDistance * MathF.Sin(_camPitch), _camDistance * cosP * MathF.Cos(_camYaw));
-        var layers = new List<MaterialLayer> { new(new RenderedLayer(LayerRole.Preview, "front", _source.Preview, 0, 0), tMm / 2f, 1f) };
-        var back = _source.BackPreview ?? _source.Layers.FirstOrDefault(l => l.Role == LayerRole.Back)?.Buffer;
-        if (back is not null)
-            layers.Add(new(new RenderedLayer(LayerRole.Back, "back", back, 0, 0), -tMm / 2f, 1f));
-        var scene = new AcrylicSceneSnapshot(wMm, hMm, tMm, layers, new CameraPreset(eye, Vector3.Zero, Vector3.UnitY, 32f));
-        bool backMirrored = _source.BackPreview is null && _source.Layers.Any(l => l.Role == LayerRole.Back);
+        _queuedWheelSize = 0;
+        if (_source is null || _currentMesh is null || _readyRev != _prepRev) return;
+        var (scene, backMirrored) = CpuScene();
 
         _cpuCts?.Cancel();
         _cpuCts?.Dispose();
         var cts = new CancellationTokenSource();
         _cpuCts = cts;
-        _ = Task.Run(() =>
+        _cpuFrame = Task.Run(() =>
         {
             try
             {
@@ -728,6 +712,7 @@ internal sealed class Acrylic3DView : UserControl
                     _cpuBitmap = next;
                     _cpuImage.Source = next;
                     old?.Dispose();
+                    if (_queuedWheelSize > 0) RenderCpuFallback(_queuedWheelSize);
                 });
             }
             catch (OperationCanceledException) { }
@@ -745,11 +730,13 @@ internal sealed class Acrylic3DView : UserControl
         int mainRev = _sourceMainRevision;
         if (!(CanCommitExport?.Invoke(expectedTplId, mainRev) ?? true)) return;
         if (TopLevel.GetTopLevel(this) is not { } top) return;
+        _distanceWheel.Stop();
         _exporting = true;
         _exportTransBtn.IsEnabled = _exportPromoBtn.IsEnabled = false;
         int expectedPrepRev = Volatile.Read(ref _prepRev);
+        int expectedView = Volatile.Read(ref _viewVersion);
         var guard = CanCommitExport;
-        bool IsStillValid() => !_detached && expectedPrepRev == Volatile.Read(ref _prepRev)
+        bool IsStillValid() => !_detached && expectedView == Volatile.Read(ref _viewVersion) && expectedPrepRev == Volatile.Read(ref _prepRev)
             && Volatile.Read(ref _readyRev) == expectedPrepRev
             && (guard?.Invoke(expectedTplId, mainRev) ?? true);
         try
@@ -767,22 +754,27 @@ internal sealed class Acrylic3DView : UserControl
             });
             if (file is null) return;
             using var saved = file;
+            if (top is MainWindow owner) await owner.CheckOutputAsync(file.TryGetLocalPath());
             if (!IsStillValid() || _source is null || !string.Equals(_source.Template.Id, expectedTplId, StringComparison.Ordinal))
             {
-                _statusInline.Text = I18n.T(_english, "源图或模板状态已变更，已取消 3D 导出", "Source or template changed; 3D export canceled");
+                _statusInline.Text = I18n.T(_english, "源图、模板或视角已变更，已取消 3D 导出", "Source, template or view changed; 3D export canceled");
                 return;
             }
-            _statusInline.Text = I18n.T(_english, "正在渲染 1600×1600 3D PNG…", "Rendering 1600×1600 3D PNG…");
-
-            const int exportSize = 1600;
+            const int exportSize = AcrylicFraming.ExportSize;
+            _statusInline.Text = I18n.T(_english, $"正在渲染 {exportSize}×{exportSize} 3D PNG…", $"Rendering {exportSize}×{exportSize} 3D PNG…");
             bool includeShadow = !transparent && _bgMode != AcrylicBgMode.Transparent;
-            RgbaBuffer fg = _glControl.IsHardwareActive
-                ? await _glControl.ExportFrameAsync(exportSize, includeShadow)
-                : await Task.Run(() => RenderCpuExport(exportSize));
+            RgbaBuffer fg;
+            if (_glControl.IsHardwareActive)
+                fg = await _glControl.ExportFrameAsync(exportSize, includeShadow);
+            else
+            {
+                var (scene, mirrored) = CpuScene();
+                fg = await Task.Run(() => _cpuRenderer.Render(scene, exportSize, exportSize, mirrored));
+            }
 
             if (!IsStillValid() || _source is null)
             {
-                _statusInline.Text = I18n.T(_english, "源图或模板状态已变更，已取消 3D 导出", "Source or template changed; 3D export canceled");
+                _statusInline.Text = I18n.T(_english, "源图、模板或视角已变更，已取消 3D 导出", "Source, template or view changed; 3D export canceled");
                 return;
             }
 
@@ -798,7 +790,7 @@ internal sealed class Acrylic3DView : UserControl
             });
             if (!IsStillValid() || _source is null)
             {
-                _statusInline.Text = I18n.T(_english, "源图或模板状态已变更，已取消 3D 导出", "Source or template changed; 3D export canceled");
+                _statusInline.Text = I18n.T(_english, "源图、模板或视角已变更，已取消 3D 导出", "Source, template or view changed; 3D export canceled");
                 return;
             }
             string? localPath = saved.TryGetLocalPath();
@@ -811,7 +803,7 @@ internal sealed class Acrylic3DView : UserControl
                 await using var outStream = await saved.OpenWriteAsync();
                 if (!IsStillValid())
                 {
-                    _statusInline.Text = I18n.T(_english, "源图或模板状态已变更，已取消 3D 导出", "Source or template changed; 3D export canceled");
+                    _statusInline.Text = I18n.T(_english, "源图、模板或视角已变更，已取消 3D 导出", "Source, template or view changed; 3D export canceled");
                     return;
                 }
                 if (outStream.CanSeek) outStream.SetLength(0);
@@ -822,7 +814,7 @@ internal sealed class Acrylic3DView : UserControl
         }
         catch (OperationCanceledException)
         {
-            _statusInline.Text = I18n.T(_english, "源图或模板状态已变更，已取消 3D 导出", "Source or template changed; 3D export canceled");
+            _statusInline.Text = I18n.T(_english, "源图、模板或视角已变更，已取消 3D 导出", "Source, template or view changed; 3D export canceled");
         }
         catch (Exception ex)
         {
@@ -837,20 +829,22 @@ internal sealed class Acrylic3DView : UserControl
         }
     }
 
-    private RgbaBuffer RenderCpuExport(int size)
+    private (AcrylicSceneSnapshot Scene, bool BackMirrored) CpuScene()
     {
-        if (_source is null) throw new InvalidOperationException("No source.");
-        float wMm = (float)(_source.Template.ArtboardW * ContourMeshBuilder.PtToMm);
-        float hMm = (float)(_source.Template.ArtboardH * ContourMeshBuilder.PtToMm);
-        float tMm = (float)_thicknessSlider.Value;
-        float cosP = MathF.Cos(_camPitch);
-        var eye = new Vector3(_camDistance * cosP * MathF.Sin(_camYaw), _camDistance * MathF.Sin(_camPitch), _camDistance * cosP * MathF.Cos(_camYaw));
-        var layers = new List<MaterialLayer> { new(new RenderedLayer(LayerRole.Preview, "front", _source.Preview, 0, 0), tMm / 2f, 1f) };
+        if (_source is null || _currentMesh is null) throw new InvalidOperationException("No prepared scene.");
+        var mesh = _currentMesh;
+        float tMm = mesh.ThicknessMm;
+        var camera = AcrylicFraming.Camera(_camYaw, _camPitch, _camDistance, _panX, _panY);
+        var layers = new List<MaterialLayer> { new(new RenderedLayer(LayerRole.Preview, "front", _source.Preview), tMm / 2f, 1f) };
         var back = _source.BackPreview ?? _source.Layers.FirstOrDefault(l => l.Role == LayerRole.Back)?.Buffer;
         if (back is not null)
-            layers.Add(new(new RenderedLayer(LayerRole.Back, "back", back, 0, 0), -tMm / 2f, 1f));
-        bool backMirrored = _source.BackPreview is null && _source.Layers.Any(l => l.Role == LayerRole.Back);
-        return _cpuRenderer.Render(new AcrylicSceneSnapshot(wMm, hMm, tMm, layers, new CameraPreset(eye, Vector3.Zero, Vector3.UnitY, 32f)), size, size, backMirrored);
+            layers.Add(new(new RenderedLayer(LayerRole.Back, "back", back), -tMm / 2f, 1f));
+        var scene = new AcrylicSceneSnapshot(mesh.WidthMm, mesh.HeightMm, tMm, layers, camera)
+        {
+            Mesh = mesh,
+            Cards = AcrylicFraming.Cards(_source.Template.Id, _layoutMode, (float)_frontAngleSlider.Value, (float)_backAngleSlider.Value)
+        };
+        return (scene, _source.BackPreview is null && back is not null);
     }
 
     private RgbaBuffer CompositeOverBackground(RgbaBuffer fg, int size)

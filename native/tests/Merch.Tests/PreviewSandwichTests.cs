@@ -7,6 +7,38 @@ namespace Merch.Tests;
 
 public sealed class PreviewSandwichTests
 {
+    [Fact]
+    public void RamDragKeepsColorStripAtTheSameWidthAsTheStationaryPreview()
+    {
+        using var renderer = new RenderService();
+        var doc = new DocumentSnapshot(new TemplateId("ram"))
+        {
+            ColorTop = "#ff00ff", ColorBottom = "#ff00ff",
+            PortraitScale = 1.13f, PortraitX = 35, PortraitY = -20
+        };
+        var stationary = renderer.RenderPreview(doc, CoreTests.Assets, maxPreviewEdge: PreviewSandwich.MaxTextureEdge).Preview;
+        var overlay = renderer.RenderPreviewSandwich(doc, CoreTests.Assets).Overlay;
+        Assert.Equal((stationary.Width, stationary.Height), (overlay.Width, overlay.Height));
+        int split = (int)Math.Round(196.0 * overlay.Width / 1205);
+        // The strip is opaque except at the artwork edges. Neither the barcode nor the
+        // portrait behind it should affect a single opaque pixel in the stationary view.
+        int covered = 0;
+        for (int y = 0; y < overlay.Height; y++)
+        for (int x = 0; x < overlay.Width; x++)
+        {
+            int i = (y * overlay.Width + x) * 4;
+            var pixel = overlay.Pixels.AsSpan(i, 4);
+            if (x < split && pixel[3] == 255)
+            {
+                Assert.True(pixel.SequenceEqual(stationary.Pixels.AsSpan(i, 4)), $"Strip differs at {x},{y}");
+                covered++;
+            }
+            if (x >= split && pixel[3] != 0 && pixel[0] == 255 && pixel[1] == 0 && pixel[2] == 255)
+                Assert.Fail($"Color strip leaked into the portrait at {x},{y} (split {split})");
+        }
+        Assert.True(covered > 0);
+    }
+
     [Theory]
     [InlineData("ram")]
     [InlineData("pass1")]

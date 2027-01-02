@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace Merch.Core;
 
 public enum PreviewSessionState
@@ -14,6 +16,187 @@ public readonly record struct CutoutSessionBinding(
     int ImportRevision,
     string? PortraitFilePath,
     int PortraitBytesLength);
+
+internal readonly record struct CutoutTransform(float Scale, float X, float Y)
+{
+    public const float MinScale = 0.1f;
+    public const float MaxScale = 5f;
+}
+
+internal readonly record struct CanvasGuide(bool Vertical, double Position);
+internal readonly record struct SnapMatch(double Delta, double? Target);
+
+internal sealed class CanvasSnapSettings
+{
+    public bool Enabled { get; set; } = true;
+    public bool Center { get; set; } = true;
+    public bool Edges { get; set; } = true;
+    public bool Guides { get; set; } = true;
+
+    // Compare all candidates in document space using a constant viewport radius.
+    public SnapMatch Find(bool vertical, double extent, double zoom, bool showRulers,
+        ImmutableList<CanvasGuide> guides, bool bypass, params double[] values)
+    {
+        if (!Enabled || bypass || !(zoom > 0)) return default;
+        double best = 8 / zoom;
+        SnapMatch match = default;
+        if (Center) Compare(extent / 2);
+        if (Edges) { Compare(0); Compare(extent); }
+        if (Guides && showRulers)
+            foreach (var guide in guides)
+                if (guide.Vertical == vertical) Compare(guide.Position);
+        return match;
+
+        void Compare(double target)
+        {
+            foreach (double value in values)
+            {
+                double distance = Math.Abs(target - value);
+                if (distance > best || (distance == best && match.Target.HasValue)) continue;
+                best = distance;
+                match = new(target - value, target);
+            }
+        }
+    }
+
+    // Uniform scaling can satisfy only one axis unless both imply the same factor.
+    public static (double Factor, double? Vertical, double? Horizontal) Scale(double factor, double min, double max,
+        double axisX, double axisY, double zoomX, double zoomY, SnapMatch x, SnapMatch y)
+    {
+        double fx = Math.Abs(axisX * zoomX) > 1 && x.Target.HasValue ? factor + x.Delta / axisX : double.NaN;
+        double fy = Math.Abs(axisY * zoomY) > 1 && y.Target.HasValue ? factor + y.Delta / axisY : double.NaN;
+        bool validX = fx >= min && fx <= max;
+        bool validY = fy >= min && fy <= max;
+        bool useX = validX && (!validY || Math.Abs(fx - factor) <= Math.Abs(fy - factor));
+        bool useY = validY && (!useX || Math.Abs(fx - fy) < 0.0001);
+        return (useX ? fx : useY ? fy : factor, useX ? x.Target : null, useY ? y.Target : null);
+    }
+}
+
+// Closed shapes are replaced on edit. Persistent open paths share unchanged
+// anchors between history entries, including both Bézier control points.
+internal sealed record CutoutEditState(PortraitMaskShape[] Shapes, int Base, bool Invert, float Feather,
+    CutoutTransform Transform, ImmutableList<MaskAnchor> Draft, PortraitMaskOperation Operation, int Active, int Selected, PortraitCrop? Crop = null)
+{
+    public ImmutableList<CanvasGuide> Guides { get; init; } = [];
+    public CutoutEditState DiscardOpenPath() => this with { Draft = [], Selected = -1 };
+    public CutoutEditState ClearPaths() => DiscardOpenPath() with { Shapes = [], Active = -1 };
+}
+
+internal sealed class CutoutHistory
+{
+    private readonly List<CutoutEditState> _undo = [];
+    private readonly Stack<CutoutEditState> _redo = new();
+    public int Cursor => _undo.Count;
+    public CutoutEditState[] States(CutoutEditState current) => [.. _undo, current, .. _redo];
+    public bool CanUndo => _undo.Count > 0;
+    public bool CanRedo => _redo.Count > 0;
+
+    public void Reset()
+    {
+        _undo.Clear();
+        _redo.Clear();
+    }
+
+    public void Push(CutoutEditState before)
+    {
+        if (_undo.Count >= 100) _undo.RemoveAt(0);
+        _undo.Add(before);
+        _redo.Clear();
+    }
+
+    public CutoutEditState? Undo(CutoutEditState current)
+    {
+        if (_undo.Count == 0) return null;
+        var previous = _undo[^1];
+        _undo.RemoveAt(_undo.Count - 1);
+        _redo.Push(current);
+        return previous;
+    }
+
+    public CutoutEditState? Redo(CutoutEditState current)
+    {
+        if (!_redo.TryPop(out var next)) return null;
+        _undo.Add(current);
+        return next;
+    }
+}
+
+// One state per completed canvas edit. Immutable source assets are shared across states.
+internal sealed class CompositionHistory<T> where T : class
+{
+    private readonly List<T> _states = [];
+    private int _cursor = -1;
+    private object? _group;
+    public T? Current => _cursor < 0 ? null : _states[_cursor];
+    public bool CanUndo => _cursor > 0;
+    public bool CanRedo => _cursor + 1 < _states.Count;
+
+    public void Reset(T initial)
+    {
+        _states.Clear();
+        _states.Add(initial);
+        _cursor = 0;
+        _group = null;
+    }
+
+    public void Record(T next, object? group = null)
+    {
+        if (Equals(Current, next)) return;
+        if (group is not null && ReferenceEquals(group, _group) && CanUndo)
+            _states[_cursor] = next;
+        else
+        {
+            if (CanRedo) _states.RemoveRange(_cursor + 1, _states.Count - _cursor - 1);
+            _states.Add(next);
+            if (_states.Count > 101) _states.RemoveAt(0);
+            _cursor = _states.Count - 1;
+        }
+        _group = group;
+        if (CanUndo && Equals(_states[_cursor - 1], next))
+        {
+            _states.RemoveAt(_cursor--);
+            _group = null;
+        }
+    }
+
+    public IReadOnlyList<T> States => _states;
+    public int Cursor => _cursor;
+    public T? Jump(int index)
+    {
+        if ((uint)index >= (uint)_states.Count) return null;
+        _group = null;
+        return _states[_cursor = index];
+    }
+
+    public void Map(Func<T, T> update)
+    {
+        for (int i = 0; i < _states.Count; i++) _states[i] = update(_states[i]);
+    }
+
+    // Count immutable compressed assets once. Always keep the last replacement undoable.
+    public void TrimMedia(Func<T, IEnumerable<ImmutableMediaBytes>> assets, long budget = 384L << 20)
+    {
+        var seen = new HashSet<long>();
+        long size = 0;
+        for (int i = _cursor; i >= 0; i--)
+        {
+            foreach (var asset in assets(_states[i])) if (seen.Add(asset.AssetId)) size += asset.Length;
+            if (size <= budget || i >= _cursor - 1) continue;
+            _states.RemoveRange(0, i + 1);
+            _cursor -= i + 1;
+            break;
+        }
+    }
+
+    public T? Step(bool redo)
+    {
+        _group = null;
+        if (redo ? !CanRedo : !CanUndo) return null;
+        _cursor += redo ? 1 : -1;
+        return _states[_cursor];
+    }
+}
 
 public sealed class CutoutSessionGuard
 {
@@ -108,6 +291,7 @@ public sealed class ExportStateGuard
     private int _renderedRevision = -1;
     private int _fullQualityRevision = -1;
     private string? _fullQualityPortraitStamp;
+    private bool _renderedForExport;
     private string? _lastError;
 
     public string? ActiveTemplateId { get { lock (_gate) return _activeTemplateId; } }
@@ -144,6 +328,7 @@ public sealed class ExportStateGuard
             _renderedRevision = -1;
             _fullQualityRevision = -1;
             _fullQualityPortraitStamp = null;
+            _renderedForExport = false;
             _lastError = null;
         }
     }
@@ -161,7 +346,8 @@ public sealed class ExportStateGuard
         }
     }
 
-    public bool TryAcceptRenderSuccess(string templateId, int revision, bool fullQuality, string? portraitStampToken = null)
+    public bool TryAcceptRenderSuccess(string templateId, int revision, bool fullQuality, string? portraitStampToken = null,
+        bool renderedForExport = false)
     {
         lock (_gate)
         {
@@ -171,6 +357,8 @@ public sealed class ExportStateGuard
                 return false;
             _renderedTemplateId = templateId;
             _renderedRevision = revision;
+            // Only an uncapped print render can prove that a large source was not downsampled.
+            _renderedForExport = fullQuality && renderedForExport;
             if (fullQuality)
             {
                 _fullQualityRevision = revision;
@@ -259,7 +447,8 @@ public sealed class ExportStateGuard
         {
             if (_state != PreviewSessionState.Ready
                 || !hasFullLayers
-                || portraitExceedsPreviewEdge
+                || _documentRevision != targetRevision || _renderedRevision != targetRevision
+                || (portraitExceedsPreviewEdge && !_renderedForExport)
                 || !string.Equals(_renderedTemplateId, targetTemplateId, StringComparison.OrdinalIgnoreCase)
                 || _fullQualityRevision != targetRevision)
             {
@@ -276,7 +465,8 @@ public readonly record struct PromoSettingsSnapshot(
     string BgColor,
     float Pass2BgOpacity,
     bool NameplateHasHole,
-    int Version);
+    int Version,
+    PromoLayout Layout = PromoLayout.Template);
 
 /// <summary>
 /// Thread-safe, validated, versioned promo settings shared between PromoView, MainWindow top-bar
@@ -287,6 +477,7 @@ public readonly record struct PromoSettingsSnapshot(
 public sealed class PromoSettingsState
 {
     private readonly object _gate = new();
+    private PromoLayout _layout;
     private string _bgColor;
     private float _pass2BgOpacity;
     private bool _nameplateHasHole;
@@ -318,7 +509,7 @@ public sealed class PromoSettingsState
         get
         {
             lock (_gate)
-                return new PromoSettingsSnapshot(_bgColor, _pass2BgOpacity, _nameplateHasHole, _version);
+                return new PromoSettingsSnapshot(_bgColor, _pass2BgOpacity, _nameplateHasHole, _version, _layout);
         }
     }
 
@@ -396,22 +587,36 @@ public sealed class PromoSettingsState
             _hasInvalidBgDraft = false;
     }
 
-    public PromoSettingsSnapshot ApplyExternal(string? bgColor, float pass2Opacity, bool nameplateHole)
+    public bool SetLayout(PromoLayout value)
+    {
+        lock (_gate)
+        {
+            if (!Enum.IsDefined(value) || value == _layout) return false;
+            _layout = value;
+            _version++;
+            return true;
+        }
+    }
+
+    public PromoSettingsSnapshot ApplyExternal(string? bgColor, float pass2Opacity, bool nameplateHole, PromoLayout? layout = null)
     {
         var norm = SwatchStore.Normalize(bgColor) ?? "#282828";
         float clamped = float.IsFinite(pass2Opacity) ? Math.Clamp(pass2Opacity, 0.1f, 1f) : 0.7f;
         lock (_gate)
         {
-            bool changed = !string.Equals(_bgColor, norm, StringComparison.OrdinalIgnoreCase)
+            var nextLayout = layout ?? _layout;
+            if (!Enum.IsDefined(nextLayout)) nextLayout = PromoLayout.Template;
+            bool changed = _layout != nextLayout || !string.Equals(_bgColor, norm, StringComparison.OrdinalIgnoreCase)
                 || MathF.Abs(_pass2BgOpacity - clamped) > 0.0005f
                 || _nameplateHasHole != nameplateHole;
+            _layout = nextLayout;
             _bgColor = norm;
             _pass2BgOpacity = clamped;
             _nameplateHasHole = nameplateHole;
             _hasInvalidBgDraft = false;
             if (changed)
                 _version++;
-            return new PromoSettingsSnapshot(_bgColor, _pass2BgOpacity, _nameplateHasHole, _version);
+            return new PromoSettingsSnapshot(_bgColor, _pass2BgOpacity, _nameplateHasHole, _version, _layout);
         }
     }
 }

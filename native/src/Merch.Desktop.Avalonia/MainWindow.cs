@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -10,7 +11,6 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
-using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Merch.Core;
@@ -20,7 +20,7 @@ using Merch.Rendering.Templates.Akmt;
 
 namespace Merch.Desktop.Avalonia;
 
-internal sealed class MainWindow : Window
+internal sealed partial class MainWindow : Window
 {
     private enum PreviewTab { Cards, Promo, Acrylic3D, Layers, Cutout }
 
@@ -32,7 +32,11 @@ internal sealed class MainWindow : Window
         bool NameplateHasHole = true,
         float Pass2BgOpacity = 0.7f,
         bool LightTheme = false,
-        Dictionary<string, ImagePlacement>? LogoPlacements = null);
+        Dictionary<string, ImagePlacement>? LogoPlacements = null, CanvasSnapSettings? Snapping = null,
+        string[]? RecentProjects = null, WorkspacePreferences? Workspace = null, CanvasPreferences? Canvas = null,
+        string[]? RecentColors = null, string[]? FavoriteColors = null, string[]? FavoriteTemplates = null,
+        string[]? RecentTemplates = null, RecentAsset[]? RecentAssets = null, OutputOptions? Output = null,
+        PromoLayout PromoLayout = PromoLayout.Template, CameraBookmark? Camera = null, bool IndustrialTheme = false);
 
     private readonly Dictionary<string, ImagePlacement> _logoPlacements;
 
@@ -85,11 +89,11 @@ internal sealed class MainWindow : Window
         HorizontalAlignment = HorizontalAlignment.Center,
         VerticalAlignment = VerticalAlignment.Top,
         Margin = new Thickness(16, 12, 16, 0),
-        CornerRadius = new CornerRadius(8),
+        CornerRadius = UiMetrics.Card,
         BorderThickness = new Thickness(1),
         Padding = new Thickness(12, 8)
     };
-    private readonly TextBlock _previewErrorText = new() { FontSize = 11.5, TextWrapping = TextWrapping.Wrap, MaxWidth = 560, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _previewErrorText = new() { FontSize = UiTypography.Compact, TextWrapping = TextWrapping.Wrap, MaxWidth = 560, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _previewRetryBtn = new() { Focusable = false };
     private readonly Button _previewRelocateBtn = new() { Focusable = false, IsVisible = false };
     private readonly Button _previewRemovePortraitBtn = new() { Focusable = false, IsVisible = false };
@@ -97,7 +101,6 @@ internal sealed class MainWindow : Window
     private UiTheme _theme;
     private PreviewTab _activeTab = PreviewTab.Cards;
     private bool _english;
-    private bool _lightTheme;
     private bool _suppressSchedule;
     private bool _spacePressed;
     private bool _timerArmed;
@@ -123,6 +126,7 @@ internal sealed class MainWindow : Window
     private Border _templateSwitchBox = null!;
     private Border _brandBadge = null!;
     private Border _sidebarPanel = null!;
+    private readonly Button _toggleSidebar = new() { Focusable = false };
     private Border _tabsBar = null!;
     private Border _previewArea = null!;
     private Border _stageOuter = null!;
@@ -131,7 +135,7 @@ internal sealed class MainWindow : Window
     private Border _backCardBorder = null!;
     private Border _statusBar = null!;
     private Border _statusDot = null!;
-    private Border _zoomPill = null!;
+    private Button _zoomPill = null!;
     private readonly List<Border> _sectionCards = [];
     private readonly List<Border> _dividers = [];
     private readonly List<TextBox> _sliderBoxes = [];
@@ -142,9 +146,9 @@ internal sealed class MainWindow : Window
     private readonly List<(Border PillWrap, Button WhiteBtn, Button BlackBtn, Func<string> GetHex)> _binaryPills = [];
 
     // Header
-    private readonly TextBlock _brandTitle = new() { FontSize = 15, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _brandBadgeText = new() { FontSize = 11, FontWeight = FontWeight.SemiBold };
-    private readonly WrapPanel _templatePillsPanel = new() { HorizontalAlignment = HorizontalAlignment.Center, Orientation = Orientation.Horizontal };
+    private readonly TextBlock _brandTitle = new() { FontSize = UiTypography.Title, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _brandBadgeText = new() { FontSize = UiTypography.Small, FontWeight = FontWeight.SemiBold };
+    private readonly StackPanel _templatePillsPanel = new() { Orientation = Orientation.Horizontal };
     private readonly Button _langBtn = new();
     private readonly Button _themeBtn = new();
     private readonly Button _exportCfgBtn = new();
@@ -161,12 +165,12 @@ internal sealed class MainWindow : Window
     private readonly Button _tab3dBtn = new() { Focusable = false };
     private readonly Button _tabLayersBtn = new() { Focusable = false };
     private readonly Button _tabCutoutBtn = new() { Focusable = false };
-    private readonly TextBlock _stageHint = new() { FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _zoomReadout = new() { FontSize = 11, FontWeight = FontWeight.SemiBold, Text = "100%" };
+    private readonly TextBlock _stageHint = new() { FontSize = UiTypography.Small, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _zoomReadout = new() { FontSize = UiTypography.Small, FontWeight = FontWeight.SemiBold, Text = "100%" };
     private readonly Button _resetViewBtn = new() { Focusable = false };
-    private readonly TextBlock _frontCardLabel = new() { FontSize = 12 };
-    private readonly TextBlock _frontCardTag = new() { FontSize = 11, FontWeight = FontWeight.SemiBold };
-    private readonly TextBlock _backCardLabel = new() { FontSize = 12 };
+    private readonly TextBlock _frontCardLabel = new() { FontSize = UiTypography.Body };
+    private readonly TextBlock _frontCardTag = new() { FontSize = UiTypography.Small, FontWeight = FontWeight.SemiBold };
+    private readonly TextBlock _backCardLabel = new() { FontSize = UiTypography.Body };
 
     // Media dropzone buttons
     private readonly Button _importPortraitBtn = new();
@@ -174,7 +178,7 @@ internal sealed class MainWindow : Window
     private readonly Button _clearBgBtn = new() { IsVisible = false };
     private readonly Button _importBackImgBtn = new() { HorizontalAlignment = HorizontalAlignment.Stretch,
         HorizontalContentAlignment = HorizontalAlignment.Center, Background = Brushes.Transparent,
-        BorderThickness = new Thickness(0), Padding = new Thickness(8, 12), FontSize = 11.5 };
+        BorderThickness = new Thickness(0), Padding = new Thickness(8, 12), FontSize = UiTypography.Compact };
     private readonly Button _importCustomLogoBtn = new();
     private readonly Button _clearPortraitBtn = new();
     private readonly Button _removeAkmtBtn = new() { IsVisible = false };
@@ -193,12 +197,12 @@ internal sealed class MainWindow : Window
     private readonly TextBox _signatureColor = new() { MaxLength = 7, PlaceholderText = "留空随主题" };
     private readonly TextBox _color = new() { Text = "#dce16a", MaxLength = 7 };
     private readonly TextBox _colorBottom = new() { Text = "#5b9028", MaxLength = 7 };
-    private readonly CheckBox _solidColor = new() { FontSize = 11.5 };
+    private readonly CheckBox _solidColor = new() { FontSize = UiTypography.Compact };
     private readonly Slider _textScale = new() { Minimum = 0.4, Maximum = 2.0, Value = 1.0 };
     private readonly Slider _zhScale = new() { Minimum = 0.4, Maximum = 2.0, Value = 1.0 };
 
     // Barcode & pass controls
-    private readonly CheckBox _barcodeSync = new() { IsChecked = true, FontSize = 11.5 };
+    private readonly CheckBox _barcodeSync = new() { IsChecked = true, FontSize = UiTypography.Compact };
     private readonly TextBox _barcodeCustom = new() { MaxLength = 60 };
     private readonly Slider _barcodeRatio = new() { Minimum = 1.5, Maximum = 4.5, Value = 3.0 };
     private readonly CheckBox _barcodeStartStop = new();
@@ -215,7 +219,7 @@ internal sealed class MainWindow : Window
     private readonly Slider _backTextScale = new() { Minimum = 0.4, Maximum = 2.0, Value = 1.0 };
     private readonly TextBox _backTextX = new() { Text = "0", MaxLength = 10 };
     private readonly TextBox _backTextY = new() { Text = "0", MaxLength = 10 };
-    private readonly CheckBox _backSilSync = new() { IsChecked = true, FontSize = 11.5 };
+    private readonly CheckBox _backSilSync = new() { IsChecked = true, FontSize = UiTypography.Compact };
     private readonly Slider _backSilScale = new() { Minimum = 0.2, Maximum = 3.0, Value = 1.0 };
     private readonly TextBox _backSilX = new() { Text = "0", MaxLength = 10 };
     private readonly TextBox _backSilY = new() { Text = "0", MaxLength = 10 };
@@ -288,7 +292,7 @@ internal sealed class MainWindow : Window
     private readonly TextBox _floppyBackSigY = new() { Text = "0", MaxLength = 10 };
 
     // Portrait & back image controls
-    private readonly Slider _portraitScale = new() { Minimum = 0.1, Maximum = 5.0, Value = 1.0 };
+    private readonly Slider _portraitScale = new() { Minimum = CutoutTransform.MinScale, Maximum = CutoutTransform.MaxScale, Value = 1.0 };
     private readonly TextBox _portraitX = new() { Text = "0", MaxLength = 10 };
     private readonly TextBox _portraitY = new() { Text = "0", MaxLength = 10 };
     private readonly Slider _portraitRotSlider = new() { Minimum = -180, Maximum = 180, Value = 0 };
@@ -332,8 +336,8 @@ internal sealed class MainWindow : Window
     private StackPanel _frontLabelRow = null!;
     private bool HasActivePortrait => !_portraitMedia.IsEmpty || !string.IsNullOrWhiteSpace(_portraitFilePath);
     private readonly CheckBox _alphaLevels = new() { IsChecked = false };
-    private readonly Slider _alphaBlack = new() { Minimum = 0, Maximum = 254, Value = 175 };
-    private readonly Slider _alphaWhite = new() { Minimum = 1, Maximum = 255, Value = 241 };
+    private readonly Slider _alphaBlack = new() { IsSnapToTickEnabled = true, TickFrequency = 1, Minimum = 0, Maximum = 254, Value = 175 };
+    private readonly Slider _alphaWhite = new() { IsSnapToTickEnabled = true, TickFrequency = 1, Minimum = 1, Maximum = 255, Value = 241 };
     private readonly Slider _alphaGamma = new() { Minimum = 0.1, Maximum = 3.0, Value = 1.0 };
     private readonly Button _alphaResetBtn = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     private StackPanel _alphaParamsBox = null!;
@@ -344,20 +348,20 @@ internal sealed class MainWindow : Window
     private Border _skinpassFrontDropHost = null!;
     private Border _skinpassBgDropHost = null!;
     private Border _skinpassBackDropHost = null!;
-    private readonly Button _skinpassFrontDropBtn = new() { HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(8, 12), FontSize = 11.5 };
-    private readonly Button _skinpassBgDropBtn = new() { HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(8, 12), FontSize = 11.5 };
+    private readonly Button _skinpassFrontDropBtn = new() { HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(8, 12), FontSize = UiTypography.Compact };
+    private readonly Button _skinpassBgDropBtn = new() { HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(8, 12), FontSize = UiTypography.Compact };
     private readonly Button _skinpassClearBgBtn = new() { IsVisible = false };
     private readonly Button _skinpassClearFrontBtn = new() { IsVisible = false };
-    private readonly Button _skinpassImportBackBtn = new() { HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(8, 12), FontSize = 11.5 };
+    private readonly Button _skinpassImportBackBtn = new() { HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(8, 12), FontSize = UiTypography.Compact };
     private readonly Button _clearBackImgBtn = new() { IsVisible = false };
     private readonly Button _skinpassClearBackBtn = new() { IsVisible = false };
     private readonly Button _skinpassImportLogoBtn = new();
     private readonly Button _skinpassResetBtn = new();
     private readonly Button _skinpassCutoutBtn = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly TextBlock _skinpassHelpText = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap, LineHeight = 16 };
-    private readonly TextBlock _skinpassFrontTitle = new() { FontSize = 11.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _skinpassBgTitle = new() { FontSize = 11.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _skinpassBackTitle = new() { FontSize = 11.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _skinpassHelpText = new() { FontSize = UiTypography.Small, TextWrapping = TextWrapping.Wrap, LineHeight = 16 };
+    private readonly TextBlock _skinpassFrontTitle = new() { FontSize = UiTypography.Compact, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _skinpassBgTitle = new() { FontSize = UiTypography.Compact, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _skinpassBackTitle = new() { FontSize = UiTypography.Compact, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
     private readonly Slider _backImgScale = new() { Minimum = 0.2, Maximum = 3.0, Value = 1.0 };
     private readonly TextBox _backImgX = new() { Text = "0", MaxLength = 10 };
     private readonly TextBox _backImgY = new() { Text = "0", MaxLength = 10 };
@@ -372,14 +376,14 @@ internal sealed class MainWindow : Window
     private readonly Control _signatureField;
     private readonly Control _signatureColorField;
     private readonly Control _signatureRow;
-    private readonly TextBlock _signatureLabel = new() { FontSize = 11 };
+    private readonly TextBlock _signatureLabel = new() { FontSize = UiTypography.Small };
     private readonly Control _logoTransformSection;
     private readonly Control _ramSection;
     private readonly Control _passColorsSection;
     private readonly Control _pass2BackTextSection;
     private readonly Control _barcodeField;
     private readonly Control _barcodePass39Controls;
-    private readonly TextBlock _barcodeLabel = new() { FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _barcodeLabel = new() { FontSize = UiTypography.Small, VerticalAlignment = VerticalAlignment.Center };
     private readonly Control _eliteStripField;
     private readonly Control _as25ColorsField;
     private readonly Control _pass1BarcodeField;
@@ -406,9 +410,10 @@ internal sealed class MainWindow : Window
     private Border _advancedCard = null!;
 
     // Status & Preview surface
-    private readonly TextBlock _status = new() { FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _dirText = new() { FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _status = new() { FontSize = UiTypography.Small, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _dirText = new() { FontSize = UiTypography.Small, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel _faces = new() { Orientation = Orientation.Horizontal, Spacing = 28, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+    private readonly WheelMotion _stageWheel = new();
     private readonly TranslateTransform _stagePanTransform = new();
     private readonly ScaleTransform _stageZoomTransform = new(1, 1);
     private readonly CanvasOverlay _overlay = new();
@@ -418,11 +423,15 @@ internal sealed class MainWindow : Window
     // Mode pill bar & zoom stepper (v1.6 parity; non-focusable so Spacebar always pans the canvas!)
     private readonly Button _modeCanvasBtn = new() { Focusable = false };
     private readonly Button _modeFrontBtn = new() { Focusable = false };
+    private readonly Button _modeSnapBtn = new() { Focusable = false };
+    private readonly CanvasSnapSettings _snapping = new();
+    private ImmutableList<CanvasGuide> _guideSnapshot = [];
+    private Vector _dragHalfExtent;
     private readonly Button _modeRulerBtn = new() { Focusable = false };
     private readonly Button _modeClearGuidesBtn = new() { IsVisible = false, Focusable = false };
     private readonly Button _zoomOutBtn = new() { Content = "−", Focusable = false };
     private readonly Button _zoomInBtn = new() { Content = "+", Focusable = false };
-    private readonly Border _modePillsBox = new() { CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Padding = new Thickness(2) };
+    private readonly Border _modePillsBox = new() { CornerRadius = UiMetrics.Toolbar, BorderThickness = new Thickness(1), Padding = new Thickness(2) };
     private readonly Button _modeBackBtn = new() { Focusable = false, IsVisible = false };
     private readonly Button _modeLogoBtn = new() { Focusable = false, IsVisible = false };
     private StageSelection _stageSelection;
@@ -460,6 +469,12 @@ internal sealed class MainWindow : Window
     private DateTime _lastGuideClickUtc;
     private GuideLine? _lastGuideClickTarget;
     private string? _activeTemplateId;
+    // The front belongs to the session. Its revision still gates per-template masks and crops.
+    private static DocumentSnapshot WithoutFront(DocumentSnapshot doc) => doc with
+    {
+        PortraitAsset = ImmutableMediaBytes.Empty, PortraitFilePath = null, ExpectedPortraitToken = null
+    };
+
     private readonly Dictionary<string, DocumentSnapshot> _savedByTemplate = new(StringComparer.OrdinalIgnoreCase);
 
     // State buffers (immutable zero-copy media assets - Item 07)
@@ -468,6 +483,7 @@ internal sealed class MainWindow : Window
     private ImmutableMediaBytes _backImgMedia = ImmutableMediaBytes.Empty;
     private ImmutableMediaBytes _customLogoMedia = ImmutableMediaBytes.Empty;
     private PortraitMask? _portraitMask;
+    private PortraitCrop? _portraitCrop;
     private WriteableBitmap? _bitmap;
     private WriteableBitmap? _backBitmap;
     private RenderResult? _result;
@@ -492,19 +508,34 @@ internal sealed class MainWindow : Window
         _gradientSwatches.Load(paths.UserData);
 
         var prefs = LoadPrefs();
+        _browse = new(prefs.FavoriteTemplates, prefs.RecentTemplates, prefs.RecentAssets);
+        _outputOptions = (prefs.Output ?? new()).Normalize();
+        _layout = prefs.Workspace ?? new();
+        _canvasPrefs = prefs.Canvas ?? new();
+        _recentColors.AddRange((prefs.RecentColors ?? []).Select(SwatchStore.Normalize).OfType<string>().Distinct().Take(12));
+        _favoriteColors.AddRange((prefs.FavoriteColors ?? []).Select(SwatchStore.Normalize).OfType<string>().Distinct().Take(24));
+        _recentProjects = (prefs.RecentProjects ?? []).Where(path => !string.IsNullOrWhiteSpace(path) &&
+            Path.IsPathFullyQualified(path) && path.EndsWith(".tfproj", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Take(8).ToList();
+        _snapping = prefs.Snapping ?? new();
         _logoPlacements = prefs.LogoPlacements ?? new();
         _english = prefs.English;
-        _lightTheme = prefs.LightTheme;
-        _theme = new UiTheme(_lightTheme);
+        _theme = WindowTheme(prefs.LightTheme, prefs.IndustrialTheme);
         _promoBgColor = SwatchStore.Normalize(prefs.PromoBgColor) ?? "#282828";
         _nameplateHasHole = prefs.NameplateHasHole;
         _pass2BgOpacity = Math.Clamp(prefs.Pass2BgOpacity, 0.1f, 1f);
         _promoSettings = new PromoSettingsState(_promoBgColor, _pass2BgOpacity, _nameplateHasHole);
 
+        _promoSettings.SetLayout(prefs.PromoLayout);
+
         // Initialize inline preview views
         _promoView = new PromoView(_renderer, _assets, _swatches, _promoSettings, _theme, _english);
         _acrylic3DView = new Acrylic3DView(_theme, _english);
         _layersView = new LayersView(_theme, _english);
+        _acrylic3DView.Bookmark = prefs.Camera is { } camera && camera.IsValid() ? camera : null;
+        _acrylic3DView.BookmarkChanged += SavePrefs;
+        _acrylic3DView.ProofRequested += ToggleProductPreview;
+        _promoView.ProofRequested += ToggleProductPreview;
         bool CanCommitSubTabExport(string tplId, int mainRev) => !_closed && _exportGuard.IsMainStateCurrentForSubTab(tplId, mainRev);
         _promoView.CanCommitExport = CanCommitSubTabExport;
         _acrylic3DView.CanCommitExport = CanCommitSubTabExport;
@@ -514,6 +545,7 @@ internal sealed class MainWindow : Window
         _layersView.IsVisible = false;
         _promoView.SettingsChanged += () =>
         {
+            MarkEdited();
             var snap = _promoSettings.Snapshot;
             _promoBgColor = snap.BgColor;
             _pass2BgOpacity = snap.Pass2BgOpacity;
@@ -538,7 +570,7 @@ internal sealed class MainWindow : Window
         if (File.Exists(iconPath))
             Icon = new WindowIcon(iconPath);
         if (Application.Current is not null)
-            Application.Current.RequestedThemeVariant = _lightTheme ? ThemeVariant.Light : ThemeVariant.Dark;
+            Application.Current.RequestedThemeVariant = _theme.Variant;
 
         var stageGroup = new TransformGroup();
         stageGroup.Children.Add(_stageZoomTransform);
@@ -574,7 +606,7 @@ internal sealed class MainWindow : Window
             Children =
             {
                 SliderField(en => I18n.T(en, "Logo 缩放", "Logo Scale"), _logoScale, v => $"{Math.Round(v * 100)}%"),
-                TwoCol(Field(en => I18n.T(en, "Logo X", "Logo X"), _logoX), Field(en => I18n.T(en, "Logo Y", "Logo Y"), _logoY))
+                TwoCol(NumberInput(en => I18n.T(en, "Logo X", "Logo X"), _logoX), NumberInput(en => I18n.T(en, "Logo Y", "Logo Y"), _logoY))
             }
         };
         _eliteStripField = ColorField(en => I18n.T(en, "左上竖条底色（正反同步）", "Elite Top Strip"), _eliteTopStrip);
@@ -628,7 +660,7 @@ internal sealed class MainWindow : Window
             Children =
             {
                 SliderField(en => I18n.T(en, "背面文字/徽标缩放", "Back Text/Badge Scale"), _backTextScale, v => $"{Math.Round(v * 100)}%"),
-                TwoCol(Field(en => I18n.T(en, "背面 X 偏移", "Back Text X"), _backTextX), Field(en => I18n.T(en, "背面 Y 偏移", "Back Text Y"), _backTextY))
+                TwoCol(NumberInput(en => I18n.T(en, "背面 X 偏移", "Back Text X"), _backTextX), NumberInput(en => I18n.T(en, "背面 Y 偏移", "Back Text Y"), _backTextY))
             }
         };
         _brandSection = BuildBrandSection();
@@ -666,8 +698,8 @@ internal sealed class MainWindow : Window
                 TwoCol(
                     SliderField(en => I18n.T(en, "正签名缩放", "Front Sig Scale"), _floppyFrontSigScale, v => $"{Math.Round(v * 100)}%"),
                     SliderField(en => I18n.T(en, "背签名缩放", "Back Sig Scale"), _floppyBackSigScale, v => $"{Math.Round(v * 100)}%")),
-                TwoCol(Field(en => I18n.T(en, "正签名 X", "Front Sig X"), _floppyFrontSigX), Field(en => I18n.T(en, "正签名 Y", "Front Sig Y"), _floppyFrontSigY)),
-                TwoCol(Field(en => I18n.T(en, "背签名 X", "Back Sig X"), _floppyBackSigX), Field(en => I18n.T(en, "背签名 Y", "Back Sig Y"), _floppyBackSigY))
+                TwoCol(NumberInput(en => I18n.T(en, "正签名 X", "Front Sig X"), _floppyFrontSigX), NumberInput(en => I18n.T(en, "正签名 Y", "Front Sig Y"), _floppyFrontSigY)),
+                TwoCol(NumberInput(en => I18n.T(en, "背签名 X", "Back Sig X"), _floppyBackSigX), NumberInput(en => I18n.T(en, "背签名 Y", "Back Sig Y"), _floppyBackSigY))
             }
         };
         _backImgOpacityField = SliderField(en => I18n.T(en, "背面立绘不透明度", "Back Portrait Opacity"), _backImgOpacity, v => $"{Math.Round(v * 100)}%");
@@ -677,7 +709,7 @@ internal sealed class MainWindow : Window
             Children =
             {
                 SliderField(en => I18n.T(en, "背面图缩放", "Back Img Scale"), _backImgScale, v => $"{Math.Round(v * 100)}%"),
-                TwoCol(Field(en => I18n.T(en, "背面图 X", "Back Img X"), _backImgX), Field(en => I18n.T(en, "背面图 Y", "Back Img Y"), _backImgY))
+                TwoCol(NumberInput(en => I18n.T(en, "背面图 X", "Back Img X"), _backImgX), NumberInput(en => I18n.T(en, "背面图 Y", "Back Img Y"), _backImgY))
             }
         };
         _backSilSection = new StackPanel
@@ -687,7 +719,7 @@ internal sealed class MainWindow : Window
             {
                 InlineToggleRow(en => I18n.T(en, "背面剪影位置同步正面立绘", "Sync back silhouette with front"), _backSilSync),
                 SliderField(en => I18n.T(en, "背面剪影缩放", "Back Sil Scale"), _backSilScale, v => $"{Math.Round(v * 100)}%"),
-                TwoCol(Field(en => I18n.T(en, "剪影 X", "Back Sil X"), _backSilX), Field(en => I18n.T(en, "剪影 Y", "Back Sil Y"), _backSilY))
+                TwoCol(NumberInput(en => I18n.T(en, "剪影 X", "Back Sil X"), _backSilX), NumberInput(en => I18n.T(en, "剪影 Y", "Back Sil Y"), _backSilY))
             }
         };
 
@@ -706,7 +738,7 @@ internal sealed class MainWindow : Window
 
         _skinpassFrontDropHost = _theme.MakeDropzoneButtonHost(_skinpassFrontDropBtn);
         _skinpassBgDropHost = _theme.MakeDropzoneButtonHost(_skinpassBgDropBtn);
-        _skinpassBackDropHost = _theme.MakeDropzoneButtonHost(_skinpassImportBackBtn, dashed: true);
+        _skinpassBackDropHost = _theme.MakeDropzoneButtonHost(_skinpassImportBackBtn);
         var spFrontHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 4) };
         spFrontHeader.Children.Add(_skinpassFrontTitle);
         Grid.SetColumn(_skinpassResetBtn, 1);
@@ -742,7 +774,7 @@ internal sealed class MainWindow : Window
         _advancedExpander = new Expander
         {
             Header = I18n.T(_english, "进阶自定义（全部文字 / Logo / 水印 / 字体）", "Advanced (Labels / Logo / Watermark / Font)"),
-            IsExpanded = false,
+            IsExpanded = _layout.Advanced,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Content = new StackPanel
             {
@@ -756,7 +788,7 @@ internal sealed class MainWindow : Window
             }
         };
 
-        var shell = new Grid { RowDefinitions = new RowDefinitions("Auto,*,28") };
+        var shell = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
         shell.Children.Add(BuildTopBar());
         var workspace = BuildWorkspace();
         Grid.SetRow(workspace, 1);
@@ -764,6 +796,7 @@ internal sealed class MainWindow : Window
         var statusBar = BuildStatusBar();
         Grid.SetRow(statusBar, 2);
         shell.Children.Add(statusBar);
+        ConfigureProof(shell);
         Content = shell;
 
         LoadBrandsAndFactions();
@@ -773,23 +806,69 @@ internal sealed class MainWindow : Window
         ApplyLanguage();
         WireChangeEvents();
         WireCanvasInteractions();
+        WireCompositionHistory();
         WireFileDragDrop(_stageOuter);
         WireFileDragDrop(_portraitDropHost);
         WireFileDragDrop(_skinpassFrontDropHost);
-        WireSkinpassBgDragDrop(_skinpassBgDropHost);
-        WireBackDragDrop(_skinpassBackDropHost);
-        WireBackDragDrop(_genericBackDropHost);
+        WireImageDragDrop(_skinpassBgDropHost, path => HandleDroppedBgOrPsdAsync(path));
+        WireImageDragDrop(_skinpassBackDropHost, path => HandleDroppedBackImageAsync(path));
+        WireImageDragDrop(_genericBackDropHost, path => HandleDroppedBackImageAsync(path));
 
         // Tunnel Space/Esc smartly: never steal Space from buttons/inputs/other tabs, never steal Esc from TextBox edits!
         AddHandler(KeyDownEvent, (_, e) =>
         {
             var focused = FocusManager?.GetFocusedElement();
+            if (ParameterKey(e, focused) || HandleWorkspaceKey(e, focused)) { e.Handled = true; return; }
+            if (focused == _splitter && e.Key is Key.Left or Key.Right or Key.Escape) return;
+            if ((e.KeyModifiers == KeyModifiers.Control || e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift)) && e.Key == Key.S)
+            {
+                _ = SaveProjectAsync(e.KeyModifiers.HasFlag(KeyModifiers.Shift));
+                e.Handled = true;
+                return;
+            }
+            if (e.KeyModifiers == KeyModifiers.Control && e.Key == Key.O)
+            {
+                _ = OpenProjectAsync();
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.F1) { ShowKeys(_focusMode ? _workspaceMenu : _helpButton); e.Handled = true; return; }
+            var delta = CanvasInput.Nudge(e);
+            if (delta != default && (IsCutoutInputFocused(focused) || focused is Slider or ListBox ||
+                focused is Control child && child.GetVisualAncestors().Any(a => a is Slider or ListBox))) return;
+            if (_activeTab == PreviewTab.Cards && delta != default && NudgeStage(delta))
+            {
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.Escape && _activeGuide is not null)
+            {
+                _stagePointer?.Capture(null);
+                e.Handled = true;
+                return;
+            }
             if (_activeTab == PreviewTab.Cutout)
             {
                 if (!IsCutoutInputFocused(focused)) e.Handled = _activeCutoutView?.HandleKeyDown(e) == true;
                 return;
             }
-            if (e.Key == Key.Escape && _activeTab == PreviewTab.Cards && _stageSelection != StageSelection.None)
+            if (_activeTab == PreviewTab.Cards && !IsCutoutInputFocused(focused) &&
+                e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key is Key.Z or Key.Y)
+            {
+                StepComposition(e.Key == Key.Y || e.KeyModifiers.HasFlag(KeyModifiers.Shift));
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.Escape && _activeTab == PreviewTab.Cards && IsTransformGesture &&
+                _compositionHistory.Current is { } previous)
+            {
+                _activeHandle = TransformHandle.None;
+                _stagePointer?.Capture(null);
+                RestoreComposition(previous);
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.Escape && !IsCutoutInputFocused(focused) && _activeTab == PreviewTab.Cards && _stageSelection != StageSelection.None)
             {
                 _stagePointer?.Capture(null);
                 SelectStage(StageSelection.None);
@@ -820,6 +899,7 @@ internal sealed class MainWindow : Window
         }, global::Avalonia.Interactivity.RoutingStrategies.Tunnel);
         Deactivated += (_, _) =>
         {
+            FinishSliderEdit();
             _activeCutoutView?.Deactivate();
             _spacePressed = false;
             _stagePointer?.Capture(null);
@@ -831,19 +911,30 @@ internal sealed class MainWindow : Window
         _modeBackBtn.Click += (_, _) => SelectStage(StageSelection.BackPortrait);
         _modeLogoBtn.Click += (_, _) =>
         {
-            if (!_stageLogos.Any(logo => logo.Bounds.OnBackCard == _logoOnBack))
-                _logoOnBack = _stageLogos.FirstOrDefault().Bounds.OnBackCard;
+            if (!FaceVisible(_logoOnBack) || GetLogoGeometry(_logoOnBack) == null)
+                _logoOnBack = _stageLogos.FirstOrDefault(g => FaceVisible(g.Bounds.OnBackCard)).Bounds.OnBackCard;
             SelectStage(StageSelection.Logo);
         };
+        _modeSnapBtn.Click += (_, _) => CanvasInput.ShowSnapOptions(_modeSnapBtn, _snapping, _english, () => { UpdateModePillsStyle(); SavePrefs(); });
+        _guideManager.Click += (_, _) => ManageGuides();
+        _historyButton.Click += (_, _) => ShowHistory();
+        _helpButton.Click += (_, _) => ShowKeys(_helpButton);
         _modeRulerBtn.Click += (_, _) =>
         {
+            MarkEdited();
             _overlay.ShowRulers = !_overlay.ShowRulers;
             UpdateRulerLabelMargin();
             UpdateModePillsStyle();
             UpdateCardFitSize();
             SyncOverlay();
         };
-        _modeClearGuidesBtn.Click += (_, _) => { _overlay.Guides.Clear(); _modeClearGuidesBtn.IsVisible = false; SyncOverlay(); };
+        _modeClearGuidesBtn.Click += (_, _) =>
+        {
+            if (_activeGuide is not null || _overlay.GuideOptions.Locked) return;
+            _overlay.Guides.Clear();
+            CommitGuides();
+            SyncOverlay();
+        };
         _zoomOutBtn.Click += (_, _) => ZoomViewportBy(1.0 / 1.15);
         _zoomInBtn.Click += (_, _) => ZoomViewportBy(1.15);
         _flipHBtn.Click += (_, _) => { _portraitFlipH = !_portraitFlipH; UpdateFlipButtonsStyle(); SchedulePortraitTransform(); };
@@ -851,7 +942,6 @@ internal sealed class MainWindow : Window
         _portraitRotSlider.ValueChanged += (_, _) =>
         {
             if (_suppressSchedule) return;
-            SyncOverlay();
             SchedulePortraitTransform();
         };
 
@@ -864,7 +954,8 @@ internal sealed class MainWindow : Window
         _prefsDelay.Tick += (_, _) => SavePrefs();
 
         _langBtn.Click += (_, _) => { _english = !_english; ApplyLanguage(); SavePrefs(); };
-        _themeBtn.Click += (_, _) => { _lightTheme = !_lightTheme; _theme = new UiTheme(_lightTheme); ApplyTheme(); ApplyLanguage(); SavePrefs(); };
+        _themeBtn.Click += (_, _) => SetAppearance(_theme.IsIndustrial, !_theme.IsLight);
+        _themeBtn.ContextRequested += (_, e) => { e.Handled = true; ShowAppearanceMenu(_themeBtn); };
         _importPortraitBtn.Click += async (_, _) => await PickPortraitOrPsdAsync();
         _skinpassFrontDropBtn.Click += async (_, _) => await PickPortraitOrPsdAsync();
         _skinpassBgDropBtn.Click += async (_, _) => await PickBgOrPsdAsync();
@@ -913,22 +1004,14 @@ internal sealed class MainWindow : Window
         foreach (var button in new[] { _clearBackImgBtn, _skinpassClearBackBtn })
             button.Click += (_, _) => { _importCoordinator.InvalidateSlot(ImportSlotKind.BackImage); _backImgMedia = ImmutableMediaBytes.Empty; _backImgFileName = null; ClearBackProxy(); ClearBackDragLayers(); UpdatePortraitLabels(); Schedule(); };
         foreach (var button in new[] { _importCustomLogoBtn, _skinpassImportLogoBtn })
-            button.Click += async (_, _) => await PickImageAsync(ImportSlotKind.CustomLogo, (media, _) =>
-            {
-                _customLogoMedia = media;
-                switch (_selectedTemplate?.Id)
-                {
-                    case "ram": _logoMode.SelectedIndex = (int)LogoMode.Image; break;
-                    case "hangtag":
-                    case "skinpass": SelectChoice(_brandSelect, "custom"); break;
-                    default: SelectChoice(_factionSelect, "custom"); break;
-                }
-            }, en => I18n.T(en, "选择自定义 Logo", "Pick Custom Logo"),
+            button.Click += async (_, _) => await PickImageAsync(ImportSlotKind.CustomLogo, AssignCustomLogo, en => I18n.T(en, "选择自定义 Logo", "Pick Custom Logo"),
                 (en, fn) => I18n.T(en, $"已加载 Logo：{fn}", $"Loaded logo: {fn}"), allowSvg: true);
         _clearPortraitBtn.Click += async (_, _) => await ClearFrontPortraitAsync();
         _skinpassClearFrontBtn.Click += async (_, _) => await ClearFrontPortraitAsync();
         _importAkmtPillBtn.Click += async (_, _) => await ImportAkmtAsync();
-        _removeAkmtBtn.Click += (_, _) => RemoveSelectedAkmt();
+        _allTemplates.Click += (_, _) => ShowTemplates();
+        WireAssetBrowser();
+        _removeAkmtBtn.Click += async (_, _) => await RemoveSelectedAkmtAsync();
         _libraryBtn.Click += async (_, _) => await OpenLibraryAsync();
 
         // Inline preview tabs (ZERO popup windows!)
@@ -964,7 +1047,7 @@ internal sealed class MainWindow : Window
         };
         _resetViewBtn.Click += (_, _) => ResetStageCamera();
 
-        Opened += (_, _) => ApplyTemplateDefaults();
+        Opened += (_, _) => { ApplyTemplateDefaults(); StartProjects(); };
         _sandwichDelay.Tick += (_, _) =>
         {
             _sandwichDelay.Stop();
@@ -980,19 +1063,29 @@ internal sealed class MainWindow : Window
         Closing += async (_, e) =>
         {
             if (_confirmedClose) return;
-            if (_activeTab == PreviewTab.Cutout && _activeCutoutView is { HasUnsavedChanges: true })
+            if (_saving || _loadingProject || _activeCutoutView is { IsBusy: true }) { e.Cancel = true; return; }
+            if (!_dirtyProject) return;
+            e.Cancel = true;
+            if (_closingPrompt) return;
+            _closingPrompt = true;
+            try
             {
-                e.Cancel = true;
-                if (await ConfirmLeaveCutoutAsync())
+                if (await CanLeaveProjectAsync())
                 {
                     _confirmedClose = true;
-                    Close();
+                    Dispatcher.UIThread.Post(Close);
                 }
             }
+            finally { _closingPrompt = false; }
         };
         Closed += (_, _) =>
         {
             _closed = true;
+            StopTabMotion();
+            (_appMark.Source as IDisposable)?.Dispose();
+            foreach (var asset in _assetsShown) asset.Release();
+            _autoTimer.Stop();
+            _noticeTimer.Stop();
             _delay.Stop();
             _sandwichDelay.Stop();
             _backSandwichDelay.Stop();
@@ -1011,6 +1104,131 @@ internal sealed class MainWindow : Window
     private bool SupportsBackgroundLayer(string id) =>
         id is "pass2" or "endfield" or "as25" or "skinpass"
         || (id.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) && _akmtStore.TryGet(id)?.Manifest.SupportsBackground == true);
+
+    private sealed record Composition(
+        double Scale, float ScaleX, float ScaleY, string? X, string? Y, double Angle, bool FlipH, bool FlipV,
+        bool Levels, double Black, double White, double Gamma, PortraitMask? Mask, PortraitCrop? Crop,
+        double BackScale, string? BackX, string? BackY, double BackOpacity, double SkinBackOpacity,
+        double LogoScale, string? LogoX, string? LogoY, string? LogoAngle,
+        double BrandScale, string? BrandX, string? BrandY, ImmutableList<CanvasGuide> Guides, MediaState Media, SidebarState Sidebar);
+
+    private readonly CompositionHistory<Composition> _compositionHistory = new();
+    private string? _historyTemplate;
+    private object? _textEdit;
+    private Slider? _draggingSlider;
+    private readonly Button _undoCanvas = new() { Focusable = false, IsEnabled = false };
+    private readonly Button _redoCanvas = new() { Focusable = false, IsEnabled = false };
+    private WrapPanel _canvasTools = null!;
+    private StackPanel _portraitEditor = null!;
+    private readonly TextBlock _cutoutEditingHint = new() { TextWrapping = TextWrapping.Wrap, FontSize = UiTypography.Body, IsVisible = false };
+
+    private Composition CaptureComposition() => new(
+        _portraitScale.Value, _portraitScaleX, _portraitScaleY, ParameterText(_portraitX), ParameterText(_portraitY),
+        _portraitRotSlider.Value, _portraitFlipH, _portraitFlipV, _alphaLevels.IsChecked == true,
+        _alphaBlack.Value, _alphaWhite.Value, _alphaGamma.Value, _portraitMask, _portraitCrop,
+        _backImgScale.Value, ParameterText(_backImgX), ParameterText(_backImgY), _backImgOpacity.Value, _skinpassBackOp.Value,
+        _logoScale.Value, ParameterText(_logoX), ParameterText(_logoY), ParameterText(_logoRot), _brandScale.Value, ParameterText(_brandX), ParameterText(_brandY), _guideSnapshot, CaptureMedia(), CaptureSidebar());
+
+    private void RecordComposition(bool reset = false)
+    {
+        if (_suppressSchedule || _closed || _activeTemplateId is null) return;
+        if (reset || _activeTemplateId != _historyTemplate)
+        {
+            _historyTemplate = _activeTemplateId;
+            _compositionHistory.Reset(CaptureComposition());
+        }
+        else if (!IsTransformGesture && _draggingSlider is null && _scrubbing == null)
+        {
+            var next = CaptureComposition();
+            bool changed = _compositionHistory.Current?.Media != next.Media;
+            if (_compositionHistory.Current != next) MarkEdited();
+            _compositionHistory.Record(next, changed ? null : _textEdit);
+            if (changed) _compositionHistory.TrimMedia(c => c.Media.Assets());
+        }
+        _undoCanvas.IsEnabled = _compositionHistory.CanUndo;
+        _redoCanvas.IsEnabled = _compositionHistory.CanRedo;
+    }
+
+    private void WireCompositionHistory()
+    {
+        _undoCanvas.Click += (_, _) => StepComposition(false);
+        _redoCanvas.Click += (_, _) => StepComposition(true);
+        foreach (var field in ParameterTextBoxes())
+        {
+            field.GotFocus += (_, _) => { _textEdit = new object(); _stepBox = null; };
+            field.LostFocus += (_, _) => { RecordComposition(); _textEdit = null; };
+        }
+        foreach (var slider in _numbers.Values.Select(f => f.Slider).OfType<Slider>())
+        {
+            slider.AddHandler(PointerPressedEvent, (_, e) =>
+            {
+                if (e.GetCurrentPoint(slider).Properties.IsLeftButtonPressed) _draggingSlider = slider;
+            }, global::Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+            slider.PointerCaptureLost += (_, _) => FinishSliderEdit();
+        }
+        // A thumb can release capture outside its original slider.
+        AddHandler(PointerReleasedEvent, (_, _) => FinishSliderEdit(),
+            global::Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
+    }
+
+    private void FinishSliderEdit()
+    {
+        if (_draggingSlider is null) return;
+        _draggingSlider = null;
+        RecordComposition();
+    }
+
+    private void StepComposition(bool redo)
+    {
+        if (_activeTab != PreviewTab.Cards || _activeHandle != TransformHandle.None || _draggingSlider is not null) return;
+        RecordComposition();
+        if (_compositionHistory.Step(redo) is { } state) RestoreComposition(state);
+    }
+
+    private void RestoreComposition(Composition state)
+    {
+        _suppressSchedule = true;
+        try
+        {
+            RestoreMedia(state.Media);
+            _portraitScale.Value = state.Scale;
+            _portraitScaleX = state.ScaleX;
+            _portraitScaleY = state.ScaleY;
+            _portraitX.Text = state.X;
+            _portraitY.Text = state.Y;
+            _portraitRotSlider.Value = state.Angle;
+            _portraitFlipH = state.FlipH;
+            _portraitFlipV = state.FlipV;
+            _alphaLevels.IsChecked = state.Levels;
+            _alphaBlack.Value = state.Black;
+            _alphaWhite.Value = state.White;
+            _alphaGamma.Value = state.Gamma;
+            _portraitMask = state.Mask;
+            _portraitCrop = state.Crop;
+            _backImgScale.Value = state.BackScale;
+            _backImgX.Text = state.BackX;
+            _backImgY.Text = state.BackY;
+            _backImgOpacity.Value = state.BackOpacity;
+            _skinpassBackOp.Value = state.SkinBackOpacity;
+            _logoScale.Value = state.LogoScale;
+            _logoX.Text = state.LogoX;
+            _logoY.Text = state.LogoY;
+            _logoRot.Text = state.LogoAngle;
+            _brandScale.Value = state.BrandScale;
+            _brandX.Text = state.BrandX;
+            _brandY.Text = state.BrandY;
+            RestoreSidebar(state.Sidebar);
+            RestoreGuides(state.Guides);
+        }
+        finally { _suppressSchedule = false; }
+        ClearDragLayers();
+        ClearBackDragLayers();
+        UpdateFlipButtonsStyle();
+        UpdatePortraitLabels();
+        QueuePreferences();
+        SyncOverlay();
+        Schedule();
+    }
 
     private void UpdateCutoutTransform(float? scale, float? x, float? y, bool resetExtra = false)
     {
@@ -1048,6 +1266,7 @@ internal sealed class MainWindow : Window
     {
         if (_activeTab != PreviewTab.Cutout)
             return true;
+        if (_activeCutoutView is { IsBusy: true }) return false;
         if (_activeCutoutView is not { HasUnsavedChanges: true } view)
             return true;
         if (_leavingCutoutPromptActive)
@@ -1058,15 +1277,25 @@ internal sealed class MainWindow : Window
         {
             var choice = await ShowChoiceDialogAsync(
                 I18n.T(_english, "抠图工作台有未应用的草稿", "Unapplied Cutout Draft"),
-                I18n.T(_english, "离开当前工作台将丢失未应用的钢笔路径或构图更改。请选择操作：",
-                    "Leaving Cutout Studio will discard unapplied pen paths or transform changes. Choose an action:"),
+                view.HasOriginalDraft
+                    ? I18n.T(_english, "应用新图后将释放原草稿。也可以恢复原草稿并留在工作台。",
+                        "Applying the new portrait releases the original draft. Restore it to stay in the editor.")
+                    : I18n.T(_english, "离开时如何处理未应用的路径和构图？背景将保持不变。",
+                        "What should happen to the paths and placement? The background will be preserved."),
                 I18n.T(_english, "应用并继续", "Apply & Continue"),
-                I18n.T(_english, "放弃更改", "Discard Draft"),
-                I18n.T(_english, "取消", "Cancel"));
+                view.HasOriginalDraft ? I18n.T(_english, "恢复原草稿", "Restore Original")
+                    : I18n.T(_english, "放弃更改", "Discard Draft"),
+                I18n.T(_english, "取消", "Cancel"), defaultCancel: true);
             if (choice == 0)
             {
                 return await view.ApplyForLeaveAsync();
             }
+            if (choice == 1 && view.HasOriginalDraft)
+            {
+                await view.RestoreOriginalAsync();
+                return false;
+            }
+            if (choice == 1) MarkEdited();
             return choice == 1;
         }
         finally
@@ -1078,6 +1307,7 @@ internal sealed class MainWindow : Window
     private async Task SwitchTabAsync(PreviewTab tab)
     {
         if (tab == PreviewTab.Cutout && !SupportsPenCutout(_selectedTemplate)) return;
+        if (tab != _activeTab) _stagePointer?.Capture(null);
 
         // Item 01: Re-entering Cutout Studio for the same session keeps draft, undo stack, and viewport intact!
         if (tab == PreviewTab.Cutout && _activeTab == PreviewTab.Cutout)
@@ -1112,10 +1342,12 @@ internal sealed class MainWindow : Window
                 return;
         }
 
-        SwitchTabCore(tab);
+        if (!_closed) ActivateTab(tab, userInitiated: true);
     }
 
-    private void SwitchTabCore(PreviewTab tab)
+    private void SwitchTabCore(PreviewTab tab) => ActivateTab(tab, userInitiated: false);
+
+    private void ActivateTab(PreviewTab tab, bool userInitiated)
     {
         if (tab == PreviewTab.Cutout && !SupportsPenCutout(_selectedTemplate)) return;
         if (tab == PreviewTab.Cutout && _activeTab == PreviewTab.Cutout && _cutoutGuard.ShouldReuseExisting(CurrentCutoutBinding()))
@@ -1124,6 +1356,10 @@ internal sealed class MainWindow : Window
             return;
         }
 
+        bool animate = userInitiated && tab != _activeTab && UiTheme.AllowMotion();
+        var from = animate && _theme.IsIndustrial
+            ? (_movingLine.Width > 0 ? _movingLine : TabBand(TabButton(_activeTab))) : default;
+        StopTabMotion();
         if (_activeTab == PreviewTab.Promo && tab != PreviewTab.Promo)
             _promoSettings.ClearInvalidDraft();
 
@@ -1132,13 +1368,39 @@ internal sealed class MainWindow : Window
         {
             if (_activeCutoutView is { } oldCutout)
             {
+                _studioViews[oldCutout.SessionBinding.TemplateId] = oldCutout.EnvironmentState();
                 _activeCutoutView = null;
                 _cutoutHost.Children.Clear();
                 oldCutout.DisposePortrait();
             }
             _cutoutGuard.Reset();
         }
+        if (_proof.IsVisible) ToggleProof();
+        if (_productPreview) ToggleProductPreview();
+        if (_focusMode && tab != _activeTab) SetFocusMode(false);
+        _position.Text = "";
+        StopSampling();
+        if (_activeTab != tab)
+        {
+            _stageWheel.Stop();
+            _sidebarScroll.Scroll.Stop();
+            _templateScroll.Scroll.Stop();
+        }
         _activeTab = tab;
+        RefreshAssetActions();
+        foreach (var entry in _paletteButtons.Values) entry.Dropper.IsEnabled = tab == PreviewTab.Cards;
+        bool editing = tab == PreviewTab.Cutout;
+        UpdateSidebar();
+        _portraitEditor.IsVisible = !editing;
+        _portraitEditor.IsEnabled = _skinpassResetBtn.IsEnabled = !editing;
+        _clearPortraitBtn.IsEnabled = _skinpassClearFrontBtn.IsEnabled = !editing;
+        _previewRelocateBtn.IsEnabled = _previewRemovePortraitBtn.IsEnabled = !editing;
+        _historyButton.IsVisible = tab == PreviewTab.Cards;
+        _cutoutEditingHint.IsVisible = editing;
+        _canvasTools.IsVisible = tab == PreviewTab.Cards;
+        _viewButton.IsVisible = tab == PreviewTab.Cards;
+        foreach (var (reset, _) in _groupActions) reset.IsEnabled = tab == PreviewTab.Cards;
+        _undoCanvas.IsVisible = _redoCanvas.IsVisible = tab == PreviewTab.Cards;
         _cardsHost.IsVisible = tab == PreviewTab.Cards;
         _promoView.IsVisible = tab == PreviewTab.Promo;
         _acrylic3DView.IsVisible = tab == PreviewTab.Acrylic3D;
@@ -1179,9 +1441,14 @@ internal sealed class MainWindow : Window
                 _layersView.SetResult(_result, _renderedRevision);
         }
         else if (tab == PreviewTab.Cutout && _selectedTemplate is { } ct)
-            _ = OpenCutoutAsync(ct, BuildSnapshot(ct), CurrentCutoutBinding(ct), cutoutRevision);
+        {
+            if (animate) _studioEntrance = cutoutRevision;
+            _studioOpen = OpenCutoutAsync(ct, BuildSnapshot(ct), CurrentCutoutBinding(ct), cutoutRevision);
+        }
 
+        UpdateModePillsStyle();
         UpdateTabButtonsStyle();
+        if (animate) EnterTab(from, tab);
         if (tab == PreviewTab.Cards) _stageOuter.Focus();
         else if (tab == PreviewTab.Acrylic3D) _acrylic3DView.Focus();
     }
@@ -1196,6 +1463,7 @@ internal sealed class MainWindow : Window
         {
             var external = template.Id.StartsWith("ext:", StringComparison.OrdinalIgnoreCase)
                 ? _akmtStore.TryGet(template.Id) : null;
+            int referenceRevision = _revision;
             var reference = await Task.Run(() =>
             {
                 using var renderer = new RenderService();
@@ -1205,20 +1473,35 @@ internal sealed class MainWindow : Window
                 return;
             var view = new CutoutStudioView(template.Id, template.Width, template.Height, snapshot, _english,
                 reference, _theme, SupportsBackgroundLayer(template.Id),
-                en => en ? template.EnglishName : template.ChineseName, StorageProvider, SetStatus, binding);
-            view.MaskApplied += (mask, scale, x, y) =>
+                en => en ? template.EnglishName : template.ChineseName, StorageProvider, SetStatus, _renderer, binding, _snapping);
+            view.MaskApplied += (mask, scale, x, y, replacement, crop) =>
             {
-                if (!_cutoutGuard.TryBeginApply(CurrentCutoutBinding(), sourceReplacedInCutout: false, out var mismatch))
+                if (!_cutoutGuard.TryBeginApply(CurrentCutoutBinding(), replacement is not null, out var mismatch))
                 {
                     SetStatus(en => I18n.T(en, $"未应用旧蒙版：主画布素材已变化（{mismatch}）", $"Skipped stale mask: {mismatch}"));
                     return false;
                 }
+                if (replacement is not null)
+                {
+                    _importCoordinator.CommitFrontChange();
+                    ForgetLink();
+                    _portraitMedia = replacement.Bytes;
+                    _portraitFilePath = null;
+                    _portraitNatW = replacement.Width;
+                    _portraitNatH = replacement.Height;
+                    _canvasAlignedPortraitRevision = NextPortraitRevision();
+                    if (_face == CanvasFace.Back) { _face = CanvasFace.Front; ApplyFaces(); }
+                    _stageSelection = StageSelection.FrontPortrait;
+                    ClearPortraitProxy();
+                }
                 _portraitMask = mask;
-                UpdateCutoutTransform(scale, x, y);
+                _portraitCrop = crop;
+                UpdateCutoutTransform(scale, x, y, resetExtra: replacement is not null);
                 ClearDragLayers();
                 ClearBackDragLayers();
                 _cutoutGuard.CompleteApply(true);
                 SwitchTabCore(PreviewTab.Cards);
+                if (replacement is not null) UpdatePortraitLabels();
                 Schedule();
                 return true;
             };
@@ -1230,12 +1513,15 @@ internal sealed class MainWindow : Window
                     return false;
                 }
                 _importCoordinator.CommitFrontChange();
+                ForgetLink();
                 _portraitMedia = ImmutableMediaBytes.FromCopy(character);
                 _portraitFilePath = null;
                 _portraitMask = null;
+                _portraitCrop = null;
                 _portraitNatW = template.Width;
                 _portraitNatH = template.Height;
-                _canvasAlignedPortraitRevision = ++_portraitAssetRev;
+                _canvasAlignedPortraitRevision = NextPortraitRevision();
+                if (_face == CanvasFace.Back) { _face = CanvasFace.Front; ApplyFaces(); }
                 _stageSelection = StageSelection.FrontPortrait;
                 if (includeBackground && background is not null)
                 {
@@ -1259,8 +1545,14 @@ internal sealed class MainWindow : Window
                 view.DisposePortrait();
                 return;
             }
+            if (_studioViews.TryGetValue(template.Id, out var environment)) view.UseEnvironment(environment);
             _activeCutoutView = view;
+            view.Edited += MarkEdited;
+            view.SetInspectorVisible(!_focusMode);
             _cutoutHost.Children.Add(view);
+            if (_studioEntrance == revision && UiTheme.AllowMotion()) _toolMotion.Enter(view.Toolbar, view);
+            _studioEntrance = null;
+            if (referenceRevision != _revision) _ = RefreshReferenceAsync(view, BuildSnapshot(template), _revision);
         }
         catch (Exception ex)
         {
@@ -1274,27 +1566,16 @@ internal sealed class MainWindow : Window
 
     private void UpdateTabButtonsStyle()
     {
-        (Button Btn, PreviewTab Tab)[] map =
-        [
-            (_tabCardsBtn, PreviewTab.Cards),
-            (_tabPromoBtn, PreviewTab.Promo),
-            (_tab3dBtn, PreviewTab.Acrylic3D),
-            (_tabLayersBtn, PreviewTab.Layers),
-            (_tabCutoutBtn, PreviewTab.Cutout)
-        ];
-        foreach (var (btn, tab) in map)
-        {
-            if (tab == _activeTab)
-                UiTheme.StyleButton(btn, _theme.PanelAlt, _theme.Text, _theme.Border, fontSize: 12, weight: FontWeight.SemiBold, padding: new Thickness(13, 5));
-            else
-                UiTheme.StyleButton(btn, Brushes.Transparent, _theme.Muted, Brushes.Transparent, fontSize: 12, weight: FontWeight.SemiBold, padding: new Thickness(12, 5));
-        }
+        foreach (var tab in Enum.GetValues<PreviewTab>())
+            _theme.StyleWorkspaceTab(TabButton(tab), tab == _activeTab);
     }
 
     private Control BuildTopBar()
     {
-        _brandBadge = new Border { CornerRadius = new CornerRadius(4), Padding = new Thickness(7, 2), VerticalAlignment = VerticalAlignment.Center, Child = _brandBadgeText };
-        var brand = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center, Children = { _brandTitle, _brandBadge } };
+        _brandTitle.TextTrimming = TextTrimming.CharacterEllipsis;
+        _brandBadge = new Border { CornerRadius = UiMetrics.Field, Padding = new Thickness(7, 2), VerticalAlignment = VerticalAlignment.Center, Child = _brandBadgeText };
+        var brand = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center, Children = { _appMark,
+            new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { _editionLine, _brandTitle } }, _brandBadge } };
         var actions = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
@@ -1302,22 +1583,22 @@ internal sealed class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             ItemSpacing = 5,
             LineSpacing = 5,
-            Children = { _langBtn, _themeBtn, MakeDivider(), _libraryBtn, _exportCfgBtn, _importCfgBtn, MakeDivider(), _png, _psd, _exportBoth }
+            Children = { _projectButton, _helpButton, _langBtn, _themeBtn, MakeDivider(), _libraryBtn, _exportCfgBtn, _importCfgBtn, MakeDivider(), _png, _psd, _exportBoth, _advancedExport }
         };
-        var mainRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10, Margin = new Thickness(14, 7) };
+        var mainRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10, Margin = new Thickness(12, 5) };
         mainRow.Children.Add(brand);
         Grid.SetColumn(actions, 1);
         mainRow.Children.Add(actions);
 
-        _templateSwitchBox = new Border { CornerRadius = new CornerRadius(7), Padding = new Thickness(2), BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Center, Child = _templatePillsPanel };
-        _templateBar = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(10, 5, 10, 6), Child = _templateSwitchBox };
-        _topbar = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Child = new StackPanel { Children = { mainRow, _templateBar } } };
+        _templateSwitchBox = new Border { CornerRadius = UiMetrics.Selector, Padding = new Thickness(2), BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Center, Child = BuildTemplateStrip() };
+        _templateBar = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(10, 3, 10, 4), Child = _templateSwitchBox };
+        _topbar = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Child = new StackPanel { Children = { mainRow, _registration, _templateBar } } };
         return _topbar;
     }
 
     private Control BuildWorkspace()
     {
-        foreach (var b in new[] { _importBgBtn, _importBackImgBtn, _importCustomLogoBtn, _clearPortraitBtn, _removeAkmtBtn, _resetPortraitBtn, _cutoutSideBtn })
+        foreach (var b in new[] { _importBgBtn, _importBackImgBtn, _importCustomLogoBtn, _clearPortraitBtn, _resetPortraitBtn, _cutoutSideBtn })
             b.HorizontalAlignment = HorizontalAlignment.Stretch;
 
         // Card 1: Media Import (v1.6-aligned: dual skinpass dropzones + scale + Alpha levels + back image/silhouette)
@@ -1329,17 +1610,30 @@ internal sealed class MainWindow : Window
             {
                 _portraitDropHost,
                 new WrapPanel { ItemSpacing = 6, LineSpacing = 6,
-                    Children = { _importBgBtn, _clearBgBtn, _importCustomLogoBtn, _clearPortraitBtn } },
-                _removeAkmtBtn
+                    Children = { _importBgBtn, _clearBgBtn, _importCustomLogoBtn, _clearPortraitBtn } }
             }
         };
-        _genericBackDropHost = _theme.MakeDropzoneButtonHost(_importBackImgBtn, dashed: true);
+        _genericBackDropHost = _theme.MakeDropzoneButtonHost(_importBackImgBtn);
         var backHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 4, 0, 4) };
         backHeader.Children.Add(_genericBackTitle);
         Grid.SetColumn(_clearBackImgBtn, 1);
         backHeader.Children.Add(_clearBackImgBtn);
         _genericBackUpload = new StackPanel { Spacing = 6, Children = { backHeader, _genericBackDropHost } };
         _genericActionButtons = TwoCol(_resetPortraitBtn, _cutoutSideBtn);
+        _portraitEditor = new StackPanel
+        {
+            Spacing = 7,
+            Children =
+            {
+                SliderField(I18n.ScaleLabel, _portraitScale, v => $"{Math.Round(v * 100)}%"),
+                TwoCol(NumberInput(I18n.OffsetX, _portraitX), NumberInput(I18n.OffsetY, _portraitY)),
+                SliderField(en => I18n.T(en, "旋转 (°)", "Rotate (°)"), _portraitRotSlider, v => $"{Math.Round(v)}°"),
+                TwoCol(_flipHBtn, _flipVBtn),
+                _genericActionButtons,
+                _alphaLevels,
+                _alphaParamsBox,
+            }
+        };
         var mediaBody = new StackPanel
         {
             Spacing = 7,
@@ -1347,13 +1641,10 @@ internal sealed class MainWindow : Window
             {
                 _skinpassUploadBox,
                 _genericMediaControls,
-                SliderField(I18n.ScaleLabel, _portraitScale, v => $"{Math.Round(v * 100)}%"),
-                TwoCol(Field(I18n.OffsetX, _portraitX), Field(I18n.OffsetY, _portraitY)),
-                SliderField(en => I18n.T(en, "旋转 (°)", "Rotate (°)"), _portraitRotSlider, v => $"{Math.Round(v)}°"),
-                TwoCol(_flipHBtn, _flipVBtn),
-                _genericActionButtons,
-                _alphaLevels,
-                _alphaParamsBox,
+                _assetActions,
+                _thumbnails,
+                _cutoutEditingHint,
+                _portraitEditor,
                 _genericBackUpload,
                 _backImgOpacityField,
                 _backImgTransformSection,
@@ -1409,26 +1700,33 @@ internal sealed class MainWindow : Window
             }
         };
 
-        _advancedCard = new Border { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(11, 8), Child = _advancedExpander };
+        var advancedActions = SectionActions(Group.Advanced);
+        advancedActions.HorizontalAlignment = HorizontalAlignment.Right;
+        advancedActions.VerticalAlignment = VerticalAlignment.Top;
+        advancedActions.Margin = new Thickness(0, 13, 44, 0);
+        var advancedRow = new Grid { Children = { _advancedExpander, advancedActions } };
+        _advancedCard = new Border { BorderThickness = new Thickness(1), CornerRadius = UiMetrics.Card, Padding = new Thickness(11, 8), Child = advancedRow };
         _sectionCards.Add(_advancedCard);
 
         var sidebarStack = new StackPanel
         {
             Spacing = 12,
-            Margin = new Thickness(14, 14, 18, 14),
+            Margin = new Thickness(14, 14, 10, 14),
             Children =
             {
-                SectionCard(en => I18n.T(en, "素材导入", "Media Assets"), mediaBody),
-                SectionCard(en => I18n.T(en, "🎨 主题配色", "🎨 Theme Colors"), themeBody, solidWrap),
-                SectionCard(en => I18n.T(en, "T 文字内容", "T Text Content"), textBody),
+                SectionCard(Group.Media, en => I18n.T(en, "素材导入", "Media Assets"), mediaBody),
+                SectionCard(Group.Colors, en => I18n.T(en, "🎨 主题配色", "🎨 Theme Colors"), themeBody, solidWrap),
+                SectionCard(Group.Text, en => I18n.T(en, "T 文字内容", "T Text Content"), textBody),
                 _advancedCard
             }
         };
 
+        _sidebarScroll.Scroll.IsNumericField = _numbers.ContainsKey;
+        _sidebarScroll.Content = sidebarStack;
         _sidebarPanel = new Border
         {
             BorderThickness = new Thickness(0, 0, 1, 0),
-            Child = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = sidebarStack }
+            Child = SidebarContent()
         };
 
         // Preview Tabs Bar (v1.6 parity: tabs left + mode pills + hint + [- % +] [Fit] right)
@@ -1438,15 +1736,17 @@ internal sealed class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             ItemSpacing = 5,
             LineSpacing = 4,
-            Children = { _tabCardsBtn, _tabPromoBtn, _tab3dBtn, _tabLayersBtn, _tabCutoutBtn }
+            Children = { _toggleSidebar, _tabCardsBtn, _tabPromoBtn, _tab3dBtn, _tabLayersBtn, _tabCutoutBtn }
         };
         _modePillsBox.Child = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
             ItemSpacing = 2,
-            Children = { _modeCanvasBtn, _modeFrontBtn, _modeBackBtn, _modeLogoBtn, _modeRulerBtn, _modeClearGuidesBtn }
+            Children = { _modeCanvasBtn, _modeFrontBtn, _modeBackBtn, _modeLogoBtn, _modeSnapBtn, _modeRulerBtn, _guideManager, _modeClearGuidesBtn }
         };
-        _zoomPill = new Border { CornerRadius = new CornerRadius(5), BorderThickness = new Thickness(1), Padding = new Thickness(7, 3), VerticalAlignment = VerticalAlignment.Center, Child = _zoomReadout };
+        _zoomPill = new Button { Focusable = false, Padding = new Thickness(7, 3), VerticalAlignment = VerticalAlignment.Center, Content = _zoomReadout };
+        _zoomPill.Click += (_, _) => EditorMenus.Zoom(_zoomPill, _english, _stageZoomTransform.ScaleX, 15, 400,
+            scale => { ZoomViewportBy(scale / _stageZoomTransform.ScaleX); _stageOuter.Focus(); });
         var zoomControls = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -1454,24 +1754,32 @@ internal sealed class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             Children = { _zoomOutBtn, _zoomPill, _zoomInBtn, _resetViewBtn }
         };
-        var tabRight = new WrapPanel
+        _canvasTools = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
             ItemSpacing = 8,
             LineSpacing = 4,
-            Children = { _modePillsBox, _stageHint, zoomControls }
+            Children = { _modePillsBox,
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { _undoCanvas, _redoCanvas, _historyButton } },
+                _stageHint, zoomControls }
         };
-        var tabsGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 12 };
+        var tabsGrid = new Grid { ColumnDefinitions = new("*,Auto"), RowDefinitions = new("Auto,Auto"), ColumnSpacing = 6 };
         tabsGrid.Children.Add(tabButtons);
-        Grid.SetColumn(tabRight, 1);
-        tabsGrid.Children.Add(tabRight);
-        _tabsBar = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(12, 7), Child = tabsGrid };
+        tabsGrid.Children.Add(_tabLine);
+        var viewActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { _viewButton, _workspaceMenu } };
+        Grid.SetColumn(viewActions, 1);
+        tabsGrid.Children.Add(viewActions);
+        Grid.SetRow(_canvasTools, 1);
+        Grid.SetColumnSpan(_canvasTools, 2);
+        tabsGrid.Children.Add(_canvasTools);
+        tabsGrid.SizeChanged += (_, _) => UpdateCanvasHints();
+        _tabsBar = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(10, 4), Child = tabsGrid };
 
         // Cards inline tab — COMPACT centered side-by-side cards (28px gap, matching v1.6 Image 3!)
-        _frontCardBorder = new Border { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), ClipToBounds = true, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Child = _frontStage };
-        _backCardBorder = new Border { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), ClipToBounds = true, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Child = _backStage };
+        _frontCardBorder = new Border { BorderThickness = new Thickness(1), CornerRadius = UiMetrics.Toolbar, ClipToBounds = true, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Child = _frontStage };
+        _backCardBorder = new Border { BorderThickness = new Thickness(1), CornerRadius = UiMetrics.Toolbar, ClipToBounds = true, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Child = _backStage };
         _frontLabelRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 22), Children = { _frontCardLabel, _frontCardTag } };
         _frontFrame.Children.Add(_frontLabelRow);
         Grid.SetRow(_frontCardBorder, 1);
@@ -1495,8 +1803,10 @@ internal sealed class MainWindow : Window
 
         _stageOuter = new Border { Padding = new Thickness(32), Background = Brushes.Transparent, ClipToBounds = true, Focusable = true, FocusAdorner = null, Child = _faces };
         _cardsHost.Children.Add(_stageOuter);
-        _cardsHost.Children.Add(_overlay); // Unclipped overlay for rulers, guide lines & 8-handle transform box!
+        _cardsHost.Children.Add(_overlay);
+        ConfigureCanvasView();
         _cardsHost.Children.Add(_previewErrorBanner);
+        ConfigureSampler();
 
         // Unified inline stage container (swaps views with ZERO popup windows!)
         var stageStack = new Grid();
@@ -1516,19 +1826,34 @@ internal sealed class MainWindow : Window
         ws.Children.Add(_sidebarPanel);
         Grid.SetColumn(_previewArea, 1);
         ws.Children.Add(_previewArea);
+        ConfigureSidebar(ws);
         return ws;
     }
 
     private Control BuildStatusBar()
     {
-        _statusDot = new Border { Width = 6, Height = 6, CornerRadius = new CornerRadius(99), VerticalAlignment = VerticalAlignment.Center };
-        var left = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { _statusDot, _status } };
+        _statusDot = new Border { Width = 6, Height = 6, CornerRadius = UiMetrics.Circle, VerticalAlignment = VerticalAlignment.Center };
+        var left = new Grid { ColumnDefinitions = new("Auto,*"), ColumnSpacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(_status, 1);
+        left.Children.Add(_statusDot);
+        left.Children.Add(_status);
+        _dirText.HorizontalAlignment = HorizontalAlignment.Right;
         ToolTip.SetTip(_dirText, _paths.FallbackReason ?? _paths.UserData);
-        var g = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 16, Margin = new Thickness(16, 0) };
-        g.Children.Add(left);
-        Grid.SetColumn(_dirText, 1);
+        var strip = ProjectStrip();
+        var g = new Grid { ColumnDefinitions = new("*,Auto,Auto,Auto"), ColumnSpacing = 16, Margin = new Thickness(14, 0) };
+        g.Children.Add(ActivityArea(left));
+        Grid.SetColumn(_position, 1);
+        g.Children.Add(_position);
+        Grid.SetColumn(strip, 2);
+        g.Children.Add(strip);
+        Grid.SetColumn(_dirText, 3);
         g.Children.Add(_dirText);
-        _statusBar = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Child = g };
+        g.SizeChanged += (_, _) =>
+        {
+            _dirText.MaxWidth = g.Bounds.Width >= 1120 ? 320 : 105;
+            _projectLabel.MaxWidth = g.Bounds.Width < 1000 ? 90 : 172;
+        };
+        _statusBar = new Border { Height = 26, BorderThickness = new Thickness(0, 1, 0, 0), Child = g };
         return _statusBar;
     }
 
@@ -1539,24 +1864,28 @@ internal sealed class MainWindow : Window
         return d;
     }
 
-    private Border SectionCard(Func<bool, string> titleText, Control body, Control? headerRight = null)
+    private Border SectionCard(Group group, Func<bool, string> titleText, Control body, Control? headerRight = null)
     {
-        var title = new TextBlock { Text = titleText(_english), FontSize = 12.5, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center };
+        var title = new TextBlock { Text = titleText(_english), FontSize = UiTypography.Section, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center };
         _sectionTitles.Add((title, titleText));
-        Control header = headerRight is null
-            ? title
-            : new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Children = { title } };
-        if (header is Grid hg && headerRight is not null)
+        var toggle = GroupButton(group, title, body);
+        var header = new Grid { ColumnDefinitions = new("*,Auto,Auto"), ColumnSpacing = 3, Children = { toggle } };
+        if (headerRight != null)
         {
             Grid.SetColumn(headerRight, 1);
-            hg.Children.Add(headerRight);
+            header.Children.Add(headerRight);
         }
+        var actions = SectionActions(group);
+        Grid.SetColumn(actions, 2);
+        header.Children.Add(actions);
+        var band = new Border { Child = header };
+        _sectionHeaders.Add(band);
         var card = new Border
         {
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(11, 10),
-            Child = new StackPanel { Spacing = 8, Children = { header, body } }
+            CornerRadius = UiMetrics.Card,
+            Padding = UiMetrics.SectionPadding,
+            Child = new StackPanel { Spacing = 8, Children = { band, body } }
         };
         _sectionCards.Add(card);
         return card;
@@ -1564,8 +1893,9 @@ internal sealed class MainWindow : Window
 
     private Grid InlineToggleRow(Func<bool, string> labelText, CheckBox box)
     {
-        var lbl = new TextBlock { Text = labelText(_english), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+        var lbl = new TextBlock { Text = labelText(_english), FontSize = UiTypography.Compact, VerticalAlignment = VerticalAlignment.Center };
         _labels.Add((lbl, labelText));
+        RegisterField(lbl, box);
         box.Content = null;
         box.VerticalAlignment = VerticalAlignment.Center;
         var g = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
@@ -1577,18 +1907,19 @@ internal sealed class MainWindow : Window
 
     private Grid BinaryColorRow(Func<bool, string> labelText, Func<string> getHex, Action<string> setHex)
     {
-        var lbl = new TextBlock { Text = labelText(_english), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+        var lbl = new TextBlock { Text = labelText(_english), FontSize = UiTypography.Compact, VerticalAlignment = VerticalAlignment.Center };
         _labels.Add((lbl, labelText));
         var whiteBtn = new Button { Content = I18n.T(_english, "白色", "White") };
         var blackBtn = new Button { Content = I18n.T(_english, "黑色", "Black") };
         var pillWrap = new Border
         {
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = UiMetrics.Toolbar,
             BorderThickness = new Thickness(1),
             Padding = new Thickness(2),
             Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Children = { whiteBtn, blackBtn } }
         };
         _binaryPills.Add((pillWrap, whiteBtn, blackBtn, getHex));
+        RegisterField(lbl, pillWrap);
         whiteBtn.Click += (_, _) => { setHex("#ffffff"); UpdateBinaryPillsStyle(); };
         blackBtn.Click += (_, _) => { setHex("#000000"); UpdateBinaryPillsStyle(); };
 
@@ -1608,82 +1939,34 @@ internal sealed class MainWindow : Window
             wrap.BorderBrush = _theme.Border;
             whiteBtn.Content = I18n.T(_english, "白色", "White");
             blackBtn.Content = I18n.T(_english, "黑色", "Black");
-            if (isWhite)
-            {
-                UiTheme.StyleButton(whiteBtn, _theme.Accent, _theme.AccentInk, _theme.Accent, fontSize: 11, weight: FontWeight.Bold, padding: new Thickness(10, 3), radius: 4);
-                UiTheme.StyleButton(blackBtn, Brushes.Transparent, _theme.Muted, Brushes.Transparent, fontSize: 11, weight: FontWeight.SemiBold, padding: new Thickness(10, 3), radius: 4);
-            }
-            else
-            {
-                UiTheme.StyleButton(whiteBtn, Brushes.Transparent, _theme.Muted, Brushes.Transparent, fontSize: 11, weight: FontWeight.SemiBold, padding: new Thickness(10, 3), radius: 4);
-                UiTheme.StyleButton(blackBtn, _theme.Accent, _theme.AccentInk, _theme.Accent, fontSize: 11, weight: FontWeight.Bold, padding: new Thickness(10, 3), radius: 4);
-            }
+            _theme.StyleBinary(whiteBtn, isWhite);
+            _theme.StyleBinary(blackBtn, !isWhite);
         }
     }
 
-    private void WireSkinpassBgDragDrop(Control target)
+    private void WireImageDragDrop(Border target, Func<string, Task> import)
     {
-        DragDrop.SetAllowDrop(target, true);
-        target.AddHandler(DragDrop.DragOverEvent, (_, e) =>
+        string? ImagePath(DragEventArgs e)
         {
-            var first = e.DataTransfer.TryGetFiles()?.FirstOrDefault();
-            string? local = first?.TryGetLocalPath();
-            string ext = string.IsNullOrWhiteSpace(local) ? "" : Path.GetExtension(local).ToLowerInvariant();
-            bool valid = ext is ".png" or ".jpg" or ".jpeg" or ".webp" or ".psd";
-            e.DragEffects = valid ? DragDropEffects.Copy : DragDropEffects.None;
-            if (valid)
-            {
-                _skinpassBgDropHost.BorderBrush = _theme.Accent;
-                _skinpassBgDropHost.Background = _theme.AccentTint;
-            }
-            e.Handled = true;
-        });
-        target.AddHandler(DragDrop.DragLeaveEvent, (_, _) =>
-        {
-            _skinpassBgDropHost.BorderBrush = _theme.DropzoneBorder;
-            _skinpassBgDropHost.Background = _theme.DropzoneBg;
-        });
-        target.AddHandler(DragDrop.DropEvent, async (_, e) =>
-        {
-            _skinpassBgDropHost.BorderBrush = _theme.DropzoneBorder;
-            _skinpassBgDropHost.Background = _theme.DropzoneBg;
-            var first = e.DataTransfer.TryGetFiles()?.FirstOrDefault();
-            string? local = first?.TryGetLocalPath();
-            if (!string.IsNullOrWhiteSpace(local)) await HandleDroppedBgOrPsdAsync(local);
-            e.Handled = true;
-        });
-    }
+            if (target.Child is not Button { IsEffectivelyEnabled: true }) return null;
+            var path = e.DataTransfer.TryGetFiles()?.FirstOrDefault()?.TryGetLocalPath();
+            return Path.GetExtension(path)?.ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp" or ".psd" ? path : null;
+        }
 
-    private void WireBackDragDrop(Border target)
-    {
         DragDrop.SetAllowDrop(target, true);
         target.AddHandler(DragDrop.DragOverEvent, (_, e) =>
         {
-            var first = e.DataTransfer.TryGetFiles()?.FirstOrDefault();
-            string? local = first?.TryGetLocalPath();
-            string ext = string.IsNullOrWhiteSpace(local) ? "" : Path.GetExtension(local).ToLowerInvariant();
-            bool valid = ext is ".png" or ".jpg" or ".jpeg" or ".webp" or ".psd";
+            bool valid = ImagePath(e) != null;
             e.DragEffects = valid ? DragDropEffects.Copy : DragDropEffects.None;
-            if (valid)
-            {
-                target.BorderBrush = _theme.Accent;
-                target.Background = _theme.AccentTint;
-            }
+            _theme.StyleDropzone(target, valid);
             e.Handled = true;
         });
-        target.AddHandler(DragDrop.DragLeaveEvent, (_, _) =>
-        {
-            target.BorderBrush = _theme.DropzoneBorder;
-            target.Background = _theme.DropzoneBg;
-        });
+        target.AddHandler(DragDrop.DragLeaveEvent, (_, _) => _theme.StyleDropzone(target));
         target.AddHandler(DragDrop.DropEvent, async (_, e) =>
         {
-            target.BorderBrush = _theme.DropzoneBorder;
-            target.Background = _theme.DropzoneBg;
-            var first = e.DataTransfer.TryGetFiles()?.FirstOrDefault();
-            string? local = first?.TryGetLocalPath();
-            if (!string.IsNullOrWhiteSpace(local)) await HandleDroppedBackImageAsync(local);
             e.Handled = true;
+            _theme.StyleDropzone(target);
+            if (ImagePath(e) is { } path) await import(path);
         });
     }
 
@@ -1709,20 +1992,19 @@ internal sealed class MainWindow : Window
                     return (ImmutableMediaBytes.FromStream(ms), flat.Width, flat.Height);
                 }
                 var loaded = ImmutableMediaBytes.FromFile(path);
-                using var stream = loaded.OpenReadStream();
-                using var codec = SkiaSharp.SKCodec.Create(stream);
-                if (codec is null || codec.Info.Width <= 0 || codec.Info.Height <= 0)
-                    throw new InvalidDataException("Invalid image.");
-                return (loaded, codec.Info.Width, codec.Info.Height);
+                var size = ProjectMediaValidator.ValidateRaster(loaded);
+                return (loaded, size.Width, size.Height);
             });
             if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || !string.Equals(_selectedTemplate?.Id, templateId, StringComparison.OrdinalIgnoreCase))
                 return;
+            ProtectPath(path);
             _backImgMedia = media;
             _backDimensionsAssetId = media.AssetId;
             _backWidth = natW;
             _backHeight = natH;
             string fn = Path.GetFileName(path);
             _backImgFileName = fn;
+            RememberAsset(path, ImportSlotKind.BackImage, media);
             ClearBackProxy();
             ClearBackDragLayers();
             UpdatePortraitLabels();
@@ -1738,45 +2020,48 @@ internal sealed class MainWindow : Window
         }
     }
 
-    private void WireFileDragDrop(Control target)
+    private void WireFileDragDrop(Border target)
     {
+        // Canvas drops highlight the active template's front slot. Direct drops
+        // always highlight the actual host, including the separate skinpass host.
+        Border FrontHost() => target != _stageOuter ? target :
+            _skinpassUploadBox.IsVisible ? _skinpassFrontDropHost : _portraitDropHost;
+        bool Enabled() => target == _stageOuter || target.Child is Button { IsEffectivelyEnabled: true };
+
         DragDrop.SetAllowDrop(target, true);
         target.AddHandler(DragDrop.DragOverEvent, (_, e) =>
         {
             var first = e.DataTransfer.TryGetFiles()?.FirstOrDefault();
             string? local = first?.TryGetLocalPath();
             string ext = string.IsNullOrWhiteSpace(local) ? "" : Path.GetExtension(local).ToLowerInvariant();
-            bool valid = ext is ".png" or ".jpg" or ".jpeg" or ".webp" or ".psd" or ".akmt" or ".zip";
+            bool valid = Enabled() && (ext is ".akmt" or ".zip" or ".tfproj" || first is IStorageFile file && CutoutStudioView.IsSupported(file.Name)
+                && (_activeTab == PreviewTab.Cutout ? _activeCutoutView is { IsBusy: false } : local is not null));
             e.DragEffects = valid ? DragDropEffects.Copy : DragDropEffects.None;
-            if (valid)
-            {
-                _portraitDropHost.BorderBrush = _theme.Accent;
-                _portraitDropHost.Background = _theme.AccentTint;
-            }
+            _theme.StyleDropzone(FrontHost(), valid);
             e.Handled = true;
         });
-        target.AddHandler(DragDrop.DragLeaveEvent, (_, _) =>
-        {
-            _portraitDropHost.BorderBrush = _theme.DropzoneBorder;
-            _portraitDropHost.Background = _theme.DropzoneBg;
-        });
+        target.AddHandler(DragDrop.DragLeaveEvent, (_, _) => _theme.StyleDropzone(FrontHost()));
         target.AddHandler(DragDrop.DropEvent, async (_, e) =>
         {
-            _portraitDropHost.BorderBrush = _theme.DropzoneBorder;
-            _portraitDropHost.Background = _theme.DropzoneBg;
-            var first = e.DataTransfer.TryGetFiles()?.FirstOrDefault();
-            string? local = first?.TryGetLocalPath();
-            if (!string.IsNullOrWhiteSpace(local)) await HandleDroppedFileAsync(local);
             e.Handled = true;
+            _theme.StyleDropzone(FrontHost());
+            if (!Enabled()) return;
+            var first = e.DataTransfer.TryGetFiles()?.FirstOrDefault();
+            if (_activeTab == PreviewTab.Cutout && first is IStorageFile file && CutoutStudioView.IsSupported(file.Name))
+            {
+                if (_activeCutoutView is { } view) await view.LoadAsync(file);
+                return;
+            }
+            if (first?.TryGetLocalPath() is { } local) await HandleDroppedFileAsync(local);
         });
     }
 
     private void WireCanvasInteractions()
     {
         // Recompute overlay card rectangles whenever layout changes (keeps rulers & 8-handle box locked pixel-accurately)
+        _stageOuter.PointerExited += (_, _) => _position.Text = "";
         _stageOuter.SizeChanged += (_, _) => UpdateCardFitSize();
         _stageOuter.LayoutUpdated += (_, _) => SyncOverlay(force: false);
-        _faces.LayoutUpdated += (_, _) => SyncOverlay(force: false);
 
         // Unified PS-grade pointer & wheel handler in FIXED _stageOuter space (ZERO self-feedback jitter!)
         _stageOuter.PointerPressed += (_, e) =>
@@ -1799,9 +2084,27 @@ internal sealed class MainWindow : Window
                 return;
             }
 
+            if (props.IsRightButtonPressed && !_spacePressed && !LayoutBusy)
+            {
+                SyncOverlay();
+                bool back = _overlay.HasBackCard && _overlay.BackCardRect.Contains(vp);
+                bool front = _frontFrame.IsVisible && _overlay.FrontCardRect.Contains(vp);
+                if ((front || back) && HitsLogo(vp, back))
+                {
+                    _logoOnBack = back;
+                    SelectStage(StageSelection.Logo);
+                }
+                else if (front && HasActivePortrait) SelectStage(StageSelection.FrontPortrait);
+                else if (back && HasBackImage) SelectStage(StageSelection.BackPortrait);
+                else SelectStage(StageSelection.None);
+                e.Handled = true;
+                ShowSelectionMenu(_stageOuter);
+                return;
+            }
             if (!props.IsLeftButtonPressed) return;
             SyncOverlay();
 
+            _overlay.IgnoreGuideHits = e.KeyModifiers.HasFlag(KeyModifiers.Control);
             var (handle, guide) = _overlay.HitTest(vp);
             if (handle == TransformHandle.RulerTop || handle == TransformHandle.RulerLeft)
             {
@@ -1824,8 +2127,7 @@ internal sealed class MainWindow : Window
                 if (guide == _lastGuideClickTarget && (now - _lastGuideClickUtc).TotalMilliseconds < 350)
                 {
                     _overlay.Guides.Remove(guide);
-                    _modeClearGuidesBtn.IsVisible = _overlay.Guides.Count > 0;
-                    _lastGuideClickTarget = null;
+                    CommitGuides();
                     SyncOverlay();
                     e.Handled = true;
                     return;
@@ -1841,7 +2143,13 @@ internal sealed class MainWindow : Window
             }
 
             bool onBack = _overlay.HasBackCard && _overlay.BackCardRect.Contains(vp);
-            bool onFront = _overlay.FrontCardRect.Contains(vp);
+            bool onFront = _frontFrame.IsVisible && _overlay.FrontCardRect.Contains(vp);
+            if (e.ClickCount == 2 && CanPair && (onBack || onFront) && handle is TransformHandle.None or TransformHandle.Body)
+            {
+                SetFace(_face != CanvasFace.Both ? CanvasFace.Both : onBack ? CanvasFace.Back : CanvasFace.Front);
+                e.Handled = true;
+                return;
+            }
             var hitLogo = (onBack || onFront) && HitsLogo(vp, onBack);
             bool onOtherCard = (onBack || onFront) && _stageBounds is { } current && current.OnBackCard != onBack;
             if (handle == TransformHandle.Body && (onOtherCard || hitLogo && _stageSelection != StageSelection.Logo))
@@ -1866,6 +2174,7 @@ internal sealed class MainWindow : Window
             }
 
             if (_stageBounds is not { } bounds || _selectedTemplate is null) return;
+            RecordComposition();
             _activeHandle = handle;
             _dragStartUi = vp;
             _dragMoved = false;
@@ -1881,7 +2190,9 @@ internal sealed class MainWindow : Window
             _dragStartH = bounds.Height;
             _dragOffsetScaleX = bounds.OffsetScaleX;
             _dragOffsetScaleY = bounds.OffsetScaleY;
-            var (_, _, center, _, _, _) = _overlay.GetBoxPoints();
+            var (corners, _, center, _, sx, sy) = _overlay.GetBoxPoints();
+            _dragHalfExtent = new(corners.Max(c => Math.Abs(c.X - center.X)) / sx,
+                corners.Max(c => Math.Abs(c.Y - center.Y)) / sy);
             _dragStartDocCenter = _overlay.ViewToDoc(center, bounds.OnBackCard);
             _dragPivotDoc = _dragStartDocCenter;
             if (_stageSelection == StageSelection.Logo && GetLogoGeometry(_logoOnBack) is { } logo)
@@ -1913,18 +2224,139 @@ internal sealed class MainWindow : Window
             e.Handled = true;
         };
 
-        _stageOuter.PointerMoved += (_, e) =>
+        // A pointer can report several positions before the compositor draws. Keep only
+        // the newest sample, without retaining routed events or interpolating past release.
+        (Point Position, KeyModifiers Modifiers, TemplateDefinition? Template, StageSelection Selection)? pending = null;
+        bool frameRequested = false;
+        Point? lastMove = null;
+        void OnStageFrame(TimeSpan _)
         {
-            var vp = e.GetPosition(_stageOuter);
+            frameRequested = false;
+            FlushStageMove();
+        }
+
+        void FlushStageMove()
+        {
+            if (pending is not { } move) return;
+            pending = null;
+            if (_closed || _activeTab != PreviewTab.Cards || !ReferenceEquals(move.Template, _selectedTemplate)
+                || move.Selection != _stageSelection) return;
+            var vp = move.Position;
+            var modifiers = move.Modifiers;
             if (_panningStage)
             {
                 _stagePanTransform.X = _panStartX + (vp.X - _panStartUi.X);
                 _stagePanTransform.Y = _panStartY + (vp.Y - _panStartUi.Y);
-                SyncOverlay();
-                e.Handled = true;
+                SyncOverlay(force: false);
+                ReportPosition(vp);
                 return;
             }
 
+            if (!IsTransformGesture || _stageBounds is null || _overlay.TransformCardRect.Width <= 1) return;
+            if (!_dragMoved)
+                _revision++;
+            _dragMoved = true;
+            bool shift = modifiers.HasFlag(KeyModifiers.Shift);
+            bool bypass = modifiers.HasFlag(KeyModifiers.Control);
+            _overlay.ActiveSnapH = _overlay.ActiveSnapV = null;
+            double pxPerDocX = _overlay.TransformCardRect.Width / Math.Max(1, _overlay.DocW);
+            double pxPerDocY = _overlay.TransformCardRect.Height / Math.Max(1, _overlay.DocH);
+
+            if (_activeHandle == TransformHandle.Body)
+            {
+                var (x, y, _) = StageFields();
+                var delta = new Vector((vp.X - _dragStartUi.X) / pxPerDocX,
+                    (vp.Y - _dragStartUi.Y) / pxPerDocY);
+                var candidate = _dragStartDocCenter + delta;
+                var snapped = ApplyMagneticSnap(candidate, pxPerDocX, pxPerDocY, bypass);
+                _suppressSchedule = true;
+                x.Text = StageNumber(_dragStartX + (snapped.X - _dragStartDocCenter.X) / _dragOffsetScaleX);
+                y.Text = StageNumber(_dragStartY + (snapped.Y - _dragStartDocCenter.Y) / _dragOffsetScaleY);
+                _suppressSchedule = false;
+            }
+            else if (_activeHandle == TransformHandle.Rotate)
+            {
+                double curAngle = Math.Atan2(vp.Y - _dragCenterViewY, vp.X - _dragCenterViewX);
+                double deg = _dragStartRot + (curAngle - _dragStartAngleRad) * 180.0 / Math.PI;
+                if (shift && IsPortraitGesture) deg = Math.Round(deg / 15.0) * 15.0;
+                while (deg > 180) deg -= 360;
+                while (deg < -180) deg += 360;
+                _suppressSchedule = true;
+                if (IsPortraitGesture) _portraitRotSlider.Value = deg;
+                else _logoRot.Text = StageNumber(deg);
+                _suppressSchedule = false;
+            }
+            else
+            {
+                // Corner / edge handle scaling: uniform proportional by default; Shift = free non-uniform stretch!
+                double dx = vp.X - _dragCenterViewX;
+                double dy = vp.Y - _dragCenterViewY;
+                if (shift && IsPortraitGesture)
+                {
+                    var center = _overlay.DocToView(_dragStartDocCenter.X, _dragStartDocCenter.Y);
+                    dx = vp.X - center.X;
+                    dy = vp.Y - center.Y;
+                    double rad = -_dragStartRot * Math.PI / 180.0;
+                    double lx = dx * Math.Cos(rad) - dy * Math.Sin(rad);
+                    double ly = dx * Math.Sin(rad) + dy * Math.Cos(rad);
+                    if (_activeHandle is TransformHandle.Left or TransformHandle.Right or TransformHandle.TopLeft or TransformHandle.TopRight or TransformHandle.BottomLeft or TransformHandle.BottomRight)
+                        _portraitScaleX = (float)Math.Clamp(_dragStartScaleX * (Math.Abs(lx) / _dragStartLocalAbsX), 0.1, 8.0);
+                    if (_activeHandle is TransformHandle.Top or TransformHandle.Bottom or TransformHandle.TopLeft or TransformHandle.TopRight or TransformHandle.BottomLeft or TransformHandle.BottomRight)
+                        _portraitScaleY = (float)Math.Clamp(_dragStartScaleY * (Math.Abs(ly) / _dragStartLocalAbsY), 0.1, 8.0);
+                }
+                else
+                {
+                    double curDist = Math.Max(4, Math.Sqrt(dx * dx + dy * dy));
+                    double factor = curDist / _dragStartDist;
+                    _suppressSchedule = true;
+                    var (_, _, scale) = StageFields();
+                    factor = SnapScale(factor, pxPerDocX, pxPerDocY, scale, bypass);
+                    scale.Value = Math.Clamp(_dragStartScale * factor, scale.Minimum, scale.Maximum);
+                    _suppressSchedule = false;
+                    if (IsPortraitGesture) UpdatePortraitLabels();
+                }
+            }
+            if ((IsPortraitGesture && _dragLayersCurrent) || (IsBackPortraitGesture && _backDragLayersCurrent))
+                SyncStage(force: true, movingPortrait: true);
+            else if (IsPortraitGesture)
+                SchedulePortraitTransform();
+            else if (IsBackPortraitGesture)
+                ScheduleBackPortraitTransform();
+            else
+            {
+                if (_stageSelection == StageSelection.Logo) QueuePreferences();
+                Schedule();
+            }
+            UpdateTransformReadout(vp);
+            ReportPosition(vp);
+        }
+
+        _stageOuter.PointerMoved += (_, e) =>
+        {
+            var vp = e.GetPosition(_stageOuter);
+            if (_panningStage || IsTransformGesture)
+            {
+                if (e.Pointer != _stagePointer) return;
+                e.Handled = true;
+                if (!_panningStage && _pendingSelectDrag)
+                {
+                    var delta = vp - _dragStartUi;
+                    if (delta.X * delta.X + delta.Y * delta.Y < 12.25) return;
+                    _pendingSelectDrag = false;
+                }
+                // Free stretch and proportional scale update different fields.
+                if (pending is { } old && old.Modifiers != e.KeyModifiers) FlushStageMove();
+                lastMove = vp;
+                pending = (vp, e.KeyModifiers, _selectedTemplate, _stageSelection);
+                if (!frameRequested)
+                {
+                    frameRequested = true;
+                    RequestAnimationFrame(OnStageFrame);
+                }
+                return;
+            }
+
+            ReportPosition(vp);
             if (_activeHandle is TransformHandle.GuideH or TransformHandle.GuideV && _activeGuide is not null)
             {
                 var dp = _overlay.ViewToDoc(vp, _guideOnBack);
@@ -1934,93 +2366,9 @@ internal sealed class MainWindow : Window
                 return;
             }
 
-            if (IsTransformGesture && _stageBounds is { } bounds && _overlay.TransformCardRect.Width > 1)
-            {
-                if (_pendingSelectDrag)
-                {
-                    double movedSq = (vp.X - _dragStartUi.X) * (vp.X - _dragStartUi.X) + (vp.Y - _dragStartUi.Y) * (vp.Y - _dragStartUi.Y);
-                    if (movedSq < 12.25) // 3.5px click-vs-drag threshold so single click only selects!
-                    {
-                        e.Handled = true;
-                        return;
-                    }
-                    _pendingSelectDrag = false;
-                }
-                if (!_dragMoved)
-                    _revision++;
-                _dragMoved = true;
-                bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
-                double pxPerDocX = _overlay.TransformCardRect.Width / Math.Max(1, _overlay.DocW);
-                double pxPerDocY = _overlay.TransformCardRect.Height / Math.Max(1, _overlay.DocH);
-
-                if (_activeHandle == TransformHandle.Body)
-                {
-                    var (x, y, _) = StageFields();
-                    var delta = new Vector((vp.X - _dragStartUi.X) / pxPerDocX,
-                        (vp.Y - _dragStartUi.Y) / pxPerDocY);
-                    var candidate = _dragStartDocCenter + delta;
-                    var snapped = ApplyMagneticSnap(candidate, pxPerDocX, pxPerDocY);
-                    _suppressSchedule = true;
-                    x.Text = StageNumber(_dragStartX + (snapped.X - _dragStartDocCenter.X) / _dragOffsetScaleX);
-                    y.Text = StageNumber(_dragStartY + (snapped.Y - _dragStartDocCenter.Y) / _dragOffsetScaleY);
-                    _suppressSchedule = false;
-                }
-                else if (_activeHandle == TransformHandle.Rotate)
-                {
-                    double curAngle = Math.Atan2(vp.Y - _dragCenterViewY, vp.X - _dragCenterViewX);
-                    double deg = _dragStartRot + (curAngle - _dragStartAngleRad) * 180.0 / Math.PI;
-                    if (shift && IsPortraitGesture) deg = Math.Round(deg / 15.0) * 15.0;
-                    while (deg > 180) deg -= 360;
-                    while (deg < -180) deg += 360;
-                    _suppressSchedule = true;
-                    if (IsPortraitGesture) _portraitRotSlider.Value = deg;
-                    else _logoRot.Text = StageNumber(deg);
-                    _suppressSchedule = false;
-                }
-                else
-                {
-                    // Corner / edge handle scaling: uniform proportional by default; Shift = free non-uniform stretch!
-                    double dx = vp.X - _dragCenterViewX;
-                    double dy = vp.Y - _dragCenterViewY;
-                    if (shift && IsPortraitGesture)
-                    {
-                        var center = _overlay.DocToView(_dragStartDocCenter.X, _dragStartDocCenter.Y);
-                        dx = vp.X - center.X;
-                        dy = vp.Y - center.Y;
-                        double rad = -_dragStartRot * Math.PI / 180.0;
-                        double lx = dx * Math.Cos(rad) - dy * Math.Sin(rad);
-                        double ly = dx * Math.Sin(rad) + dy * Math.Cos(rad);
-                        if (_activeHandle is TransformHandle.Left or TransformHandle.Right or TransformHandle.TopLeft or TransformHandle.TopRight or TransformHandle.BottomLeft or TransformHandle.BottomRight)
-                            _portraitScaleX = (float)Math.Clamp(_dragStartScaleX * (Math.Abs(lx) / _dragStartLocalAbsX), 0.1, 8.0);
-                        if (_activeHandle is TransformHandle.Top or TransformHandle.Bottom or TransformHandle.TopLeft or TransformHandle.TopRight or TransformHandle.BottomLeft or TransformHandle.BottomRight)
-                            _portraitScaleY = (float)Math.Clamp(_dragStartScaleY * (Math.Abs(ly) / _dragStartLocalAbsY), 0.1, 8.0);
-                    }
-                    else
-                    {
-                        double curDist = Math.Max(4, Math.Sqrt(dx * dx + dy * dy));
-                        double factor = curDist / _dragStartDist;
-                        _suppressSchedule = true;
-                        var (_, _, scale) = StageFields();
-                        factor = SnapScale(factor, pxPerDocX, pxPerDocY, scale);
-                        scale.Value = Math.Clamp(_dragStartScale * factor, scale.Minimum, scale.Maximum);
-                        _suppressSchedule = false;
-                        if (IsPortraitGesture) UpdatePortraitLabels();
-                    }
-                }
-                SyncOverlay();
-                if (IsPortraitGesture && _dragLayersCurrent) ShowLiveDragGhost();
-                else if (IsBackPortraitGesture && _backDragLayersCurrent) ShowLiveBackDragGhost();
-                else
-                {
-                    if (_stageSelection == StageSelection.Logo) ScheduleLogoPreferences();
-                    Schedule();
-                }
-                e.Handled = true;
-                return;
-            }
-
             if (!_spacePressed)
             {
+                _overlay.IgnoreGuideHits = e.KeyModifiers.HasFlag(KeyModifiers.Control);
                 var (hoverHandle, _) = _overlay.HitTest(vp);
                 _stageOuter.Cursor = _overlay.GetCursorFor(hoverHandle);
             }
@@ -2028,6 +2376,13 @@ internal sealed class MainWindow : Window
 
         _stageOuter.PointerReleased += (_, e) =>
         {
+            if (_stagePointer != e.Pointer) return;
+            if (lastMove is { } last && (_panningStage || IsTransformGesture))
+            {
+                var release = e.GetPosition(_stageOuter);
+                if (release != last) pending = (release, e.KeyModifiers, _selectedTemplate, _stageSelection);
+            }
+            FlushStageMove();
             if (_panningStage)
             {
                 _panningStage = false;
@@ -2043,10 +2398,10 @@ internal sealed class MainWindow : Window
                     (_activeHandle == TransformHandle.GuideV && _activeGuide.DocPos < 0))
                 {
                     _overlay.Guides.Remove(_activeGuide);
-                    _modeClearGuidesBtn.IsVisible = _overlay.Guides.Count > 0;
                 }
                 _activeHandle = TransformHandle.None;
                 _activeGuide = null;
+                CommitGuides();
                 e.Pointer.Capture(null);
                 SyncOverlay();
                 e.Handled = true;
@@ -2058,7 +2413,6 @@ internal sealed class MainWindow : Window
                 _activeHandle = TransformHandle.None;
                 _pendingSelectDrag = false;
                 _overlay.ActiveSnapH = _overlay.ActiveSnapV = null;
-                _overlay.SnapToCardCenterH = _overlay.SnapToCardCenterV = false;
                 e.Pointer.Capture(null);
                 SyncOverlay();
                 if (wasMoved || _renderedRevision != _revision) ScheduleImmediate();
@@ -2067,15 +2421,20 @@ internal sealed class MainWindow : Window
         };
         _stageOuter.PointerCaptureLost += (_, _) =>
         {
+            // Escape clears the handle before releasing capture, discarding the pending move.
+            FlushStageMove();
+            lastMove = null;
             _stagePointer = null;
+            _transformInfo.IsVisible = false;
+            UpdateQuickTools();
             bool finishTransform = IsTransformGesture;
             bool wasMoved = _dragMoved;
             _panningStage = false;
             _pendingSelectDrag = false;
             _activeHandle = TransformHandle.None;
+            if (_activeGuide is not null) RestoreGuides(_guideSnapshot);
             _activeGuide = null;
             _overlay.ActiveSnapH = _overlay.ActiveSnapV = null;
-            _overlay.SnapToCardCenterH = _overlay.SnapToCardCenterV = false;
             SyncOverlay();
             if (finishTransform && (wasMoved || _renderedRevision != _revision))
                 ScheduleImmediate();
@@ -2085,25 +2444,26 @@ internal sealed class MainWindow : Window
         _stageOuter.PointerWheelChanged += (_, e) =>
         {
             if (_activeTab != PreviewTab.Cards) return;
+            if (_stagePointer != null || _navigator.Dragging) { e.Handled = true; return; }
+            _position.Text = "";
             var mods = e.KeyModifiers;
-            if (mods.HasFlag(KeyModifiers.Alt))
+            var delta = _canvasPrefs.ReverseWheel ? -e.Delta : e.Delta;
+            bool horizontal = (mods & (KeyModifiers.Control | KeyModifiers.Shift)) != 0;
+            if (!horizontal && (_canvasPrefs.WheelZoom ^ mods.HasFlag(KeyModifiers.Alt)) && delta.Y != 0)
             {
-                // Alt+Wheel: cursor-anchored zoom of entire viewport!
-                double factor = Math.Pow(1.10, e.Delta.Y);
-                ZoomViewportBy(factor, e.GetPosition(_stageOuter));
-            }
-            else if (mods.HasFlag(KeyModifiers.Control) || mods.HasFlag(KeyModifiers.Shift))
-            {
-                // Ctrl/Shift+Wheel: horizontal pan!
-                _stagePanTransform.X += (e.Delta.Y != 0 ? e.Delta.Y : e.Delta.X) * 48.0;
-                SyncOverlay();
+                var anchor = e.GetPosition(_stageOuter);
+                SetViewportScale(_stageWheel.CanvasScale(_stageZoomTransform.ScaleX, delta.Y, .15, 4), anchor);
             }
             else
             {
-                // Plain Wheel: vertical pan (and trackpad horizontal delta if present)
-                _stagePanTransform.Y += e.Delta.Y * 48.0;
-                _stagePanTransform.X += e.Delta.X * 48.0;
-                SyncOverlay();
+                if (horizontal) delta = new Vector(delta.Y != 0 ? delta.Y : delta.X, 0);
+                _stageWheel.Move(_stageOuter, new Vector(_stagePanTransform.X, _stagePanTransform.Y),
+                    delta * 48, (position, _) =>
+                    {
+                        _stagePanTransform.X = position.X;
+                        _stagePanTransform.Y = position.Y;
+                        SyncOverlay(force: false);
+                    }, WheelMotion.Direct(e));
             }
             e.Handled = true;
         };
@@ -2112,38 +2472,53 @@ internal sealed class MainWindow : Window
     private void CaptureStagePointer(IPointer pointer)
     {
         _stagePointer = pointer;
+        UpdateQuickTools();
         pointer.Capture(_stageOuter);
     }
 
-    private Point ApplyMagneticSnap(Point candidate, double pxPerDocX, double pxPerDocY)
+    private void CommitGuides()
     {
-        var (x, vertical) = FindSnap(candidate.X, _overlay.DocW / 2.0, 8 / pxPerDocX, horizontal: false);
-        var (y, horizontal) = FindSnap(candidate.Y, _overlay.DocH / 2.0, 8 / pxPerDocY, horizontal: true);
-        _overlay.ActiveSnapV = vertical;
-        _overlay.ActiveSnapH = horizontal;
-        _overlay.SnapToCardCenterV = vertical is null && x != candidate.X;
-        _overlay.SnapToCardCenterH = horizontal is null && y != candidate.Y;
-        return new Point(x, y);
+        _overlay.InvalidateVisual();
+        _modeClearGuidesBtn.IsVisible = _overlay.Guides.Count > 0;
+        var next = _overlay.Guides.Select(g => new CanvasGuide(!g.Horizontal, g.DocPos)).ToImmutableList();
+        if (_guideSnapshot.SequenceEqual(next)) return;
+        _guideSnapshot = next;
+        _lastGuideClickTarget = null;
+        RecordComposition();
     }
 
-    private (double Value, GuideLine? Guide) FindSnap(double candidate, double center, double tolerance, bool horizontal)
+    private void RestoreGuides(ImmutableList<CanvasGuide> guides)
     {
-        double distance = Math.Abs(candidate - center);
-        double value = distance <= tolerance ? center : candidate;
-        distance = Math.Min(distance, tolerance);
-        GuideLine? guide = null;
-        if (_overlay.ShowRulers)
-        {
-            foreach (var g in _overlay.Guides)
-            {
-                double delta = Math.Abs(candidate - g.DocPos);
-                if (g.Horizontal != horizontal || delta >= distance) continue;
-                distance = delta;
-                value = g.DocPos;
-                guide = g;
-            }
-        }
-        return (value, guide);
+        _overlay.InvalidateVisual();
+        _guideSnapshot = guides;
+        _overlay.Guides.Clear();
+        _overlay.Guides.AddRange(guides.Select(g => new GuideLine(!g.Vertical, g.Position)));
+        _lastGuideClickTarget = null;
+        _modeClearGuidesBtn.IsVisible = guides.Count > 0;
+    }
+
+    private bool NudgeStage(Vector delta)
+    {
+        if (_stageSelection == StageSelection.None || _activeHandle != TransformHandle.None || _panningStage || !FaceVisible(SelectedBack) ||
+            _draggingSlider is not null || _stageBounds is not { } bounds ||
+            bounds.OffsetScaleX == 0 || bounds.OffsetScaleY == 0) return false;
+        var (x, y, _) = StageFields();
+        if (delta.X != 0) x.Text = StageNumber(StageOffset(x) + delta.X / bounds.OffsetScaleX);
+        if (delta.Y != 0) y.Text = StageNumber(StageOffset(y) + delta.Y / bounds.OffsetScaleY);
+        SyncOverlay();
+        RecordComposition();
+        return true;
+    }
+
+    private Point ApplyMagneticSnap(Point candidate, double pxPerDocX, double pxPerDocY, bool bypass)
+    {
+        var x = _snapping.Find(true, _overlay.DocW, pxPerDocX, _overlay.ShowRulers && !_overlay.GuideOptions.Hidden, _guideSnapshot, bypass,
+            candidate.X, candidate.X - _dragHalfExtent.X, candidate.X + _dragHalfExtent.X);
+        var y = _snapping.Find(false, _overlay.DocH, pxPerDocY, _overlay.ShowRulers && !_overlay.GuideOptions.Hidden, _guideSnapshot, bypass,
+            candidate.Y, candidate.Y - _dragHalfExtent.Y, candidate.Y + _dragHalfExtent.Y);
+        _overlay.ActiveSnapV = x.Target;
+        _overlay.ActiveSnapH = y.Target;
+        return new Point(candidate.X + x.Delta, candidate.Y + y.Delta);
     }
 
     private Point GetDragHandleDocumentPoint(bool onBack)
@@ -2160,46 +2535,43 @@ internal sealed class MainWindow : Window
         return _overlay.ViewToDoc(view, onBack);
     }
 
-    private double SnapScale(double factor, double pxPerDocX, double pxPerDocY, Slider scale)
+    private double SnapScale(double factor, double pxPerDocX, double pxPerDocY, Slider scale, bool bypass)
     {
         var axis = _dragHandleDoc - _dragPivotDoc;
         var candidate = _dragPivotDoc + axis * factor;
-        var (x, vertical) = FindSnap(candidate.X, _overlay.DocW / 2.0, 8 / pxPerDocX, false);
-        var (y, horizontal) = FindSnap(candidate.Y, _overlay.DocH / 2.0, 8 / pxPerDocY, true);
-        double fx = Math.Abs(axis.X * pxPerDocX) > 1 && (x != candidate.X || vertical is not null)
-            ? (x - _dragPivotDoc.X) / axis.X : double.NaN;
-        double fy = Math.Abs(axis.Y * pxPerDocY) > 1 && (y != candidate.Y || horizontal is not null)
-            ? (y - _dragPivotDoc.Y) / axis.Y : double.NaN;
-        bool validX = fx * _dragStartScale >= scale.Minimum && fx * _dragStartScale <= scale.Maximum;
-        bool validY = fy * _dragStartScale >= scale.Minimum && fy * _dragStartScale <= scale.Maximum;
-        bool snapX = validX && (!validY || Math.Abs(fx - factor) <= Math.Abs(fy - factor));
-        bool snapY = validY && (!snapX || Math.Abs(fx - fy) < 0.0001);
-        _overlay.ActiveSnapV = snapX ? vertical : null;
-        _overlay.ActiveSnapH = snapY ? horizontal : null;
-        _overlay.SnapToCardCenterV = snapX && vertical is null;
-        _overlay.SnapToCardCenterH = snapY && horizontal is null;
-        return snapX ? fx : snapY ? fy : factor;
+        var x = _snapping.Find(true, _overlay.DocW, pxPerDocX, _overlay.ShowRulers && !_overlay.GuideOptions.Hidden, _guideSnapshot, bypass, candidate.X);
+        var y = _snapping.Find(false, _overlay.DocH, pxPerDocY, _overlay.ShowRulers && !_overlay.GuideOptions.Hidden, _guideSnapshot, bypass, candidate.Y);
+        var snap = CanvasSnapSettings.Scale(factor, scale.Minimum / _dragStartScale, scale.Maximum / _dragStartScale,
+            axis.X, axis.Y, pxPerDocX, pxPerDocY, x, y);
+        _overlay.ActiveSnapV = snap.Vertical;
+        _overlay.ActiveSnapH = snap.Horizontal;
+        return snap.Factor;
     }
 
     private void ZoomViewportBy(double factor, Point? anchorInStage = null)
     {
+        _stageWheel.Stop();
+        SetViewportScale(Math.Clamp(_stageZoomTransform.ScaleX * factor, .15, 4), anchorInStage);
+    }
+
+    private void SetViewportScale(double newScale, Point? anchorInStage)
+    {
         double oldScale = _stageZoomTransform.ScaleX;
-        double newScale = Math.Clamp(oldScale * factor, 0.15, 4.0);
-        if (Math.Abs(newScale - oldScale) < 1e-4) return;
+        if (newScale == oldScale) return;
 
         if (anchorInStage is { } a)
         {
-            double cx = _stageOuter.Bounds.Width * 0.5;
-            double cy = _stageOuter.Bounds.Height * 0.5;
-            double relX = a.X - cx - _stagePanTransform.X;
-            double relY = a.Y - cy - _stagePanTransform.Y;
+            // The arranged stack can be half a device pixel off the viewport center.
+            var pivot = _faces.Bounds.Center;
+            double relX = a.X - pivot.X - _stagePanTransform.X;
+            double relY = a.Y - pivot.Y - _stagePanTransform.Y;
             double ratio = newScale / oldScale;
             _stagePanTransform.X -= relX * (ratio - 1.0);
             _stagePanTransform.Y -= relY * (ratio - 1.0);
         }
 
         _stageZoomTransform.ScaleX = _stageZoomTransform.ScaleY = newScale;
-        UpdatePortraitLabels();
+        _zoomReadout.Text = $"{Math.Round(newScale * 100)}%";
         SyncOverlay();
     }
 
@@ -2208,7 +2580,7 @@ internal sealed class MainWindow : Window
         if (_selectedTemplate is not { } tpl || _stageOuter.Bounds.Width < 100 || _stageOuter.Bounds.Height < 100) return;
         double availW = _stageOuter.Bounds.Width - 64;
         double availH = _stageOuter.Bounds.Height - 96; // Reserve room for card label row + breathing room
-        int cols = _backFrame.IsVisible ? 2 : 1;
+        int cols = _frontFrame.IsVisible && _backFrame.IsVisible ? 2 : 1;
         double perW = Math.Max(80, (availW - (cols == 2 ? 28 : 0)) / cols);
         double scale = Math.Min(perW / Math.Max(1, tpl.Width), availH / Math.Max(1, tpl.Height));
         double cw = Math.Max(60, tpl.Width * scale);
@@ -2226,6 +2598,7 @@ internal sealed class MainWindow : Window
         _stageSelection = selection;
         SyncOverlay();
         UpdateModePillsStyle();
+        RevealProperties();
     }
 
     private (TextBox X, TextBox Y, Slider Scale) StageFields() => _stageSelection switch
@@ -2236,8 +2609,15 @@ internal sealed class MainWindow : Window
         _ => (_portraitX, _portraitY, _portraitScale)
     };
 
-    private static float StageOffset(TextBox box) => float.TryParse(box.Text, out float v) && float.IsFinite(v) ? v : 0;
-    private static string StageNumber(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
+    private float StageOffset(TextBox box, float fallback = 0f)
+    {
+        if (float.TryParse(ParameterText(box), NumberStyles.Float, CultureInfo.InvariantCulture, out float value) ||
+            float.TryParse(ParameterText(box), NumberStyles.Float, CultureInfo.CurrentCulture, out value))
+            return float.IsFinite(value) ? value : fallback;
+        return fallback;
+    }
+    private static string StageNumber(double value) =>
+        Math.Abs(value) < .0005 ? "0" : value.ToString("0.###", CultureInfo.InvariantCulture);
 
     private StageLogoGeometry? GetLogoGeometry(bool onBack)
     {
@@ -2316,7 +2696,9 @@ internal sealed class MainWindow : Window
         return (new(false, rect.X, rect.Y, rect.W, rect.H, placement.OffsetScaleX, placement.OffsetScaleY, true), rotation);
     }
 
-    private void SyncOverlay(bool force = true)
+    private void SyncOverlay(bool force = true) => SyncStage(force, movingPortrait: false);
+
+    private void SyncStage(bool force, bool movingPortrait)
     {
         if (_selectedTemplate is not { } tpl || _activeTab != PreviewTab.Cards) return;
         _overlay.DocW = tpl.Width;
@@ -2326,19 +2708,19 @@ internal sealed class MainWindow : Window
         bool onBack = _stageBounds?.OnBackCard == true;
         bool rotation = _stageBounds?.SupportsRotation == true;
         bool hasBack = _backFrame.IsVisible && _backCardBorder.Bounds.Width > 1;
-        bool showBox = _stageBounds is { Width: > 0, Height: > 0 } && (!onBack || hasBack);
+        bool showBox = _stageBounds is { Width: > 0, Height: > 0 } && (onBack ? hasBack : _frontFrame.IsVisible);
         _overlay.ShowTransformBox = showBox;
         _overlay.TransformOnBackCard = onBack;
         _overlay.SupportsRotation = rotation;
         _overlay.HasBackCard = hasBack;
 
-        var frontPt = _frontCardBorder.TranslatePoint(new Point(0, 0), _cardsHost);
+        var frontPt = _frontFrame.IsVisible ? _frontCardBorder.TranslatePoint(new Point(0, 0), _cardsHost) : null;
         Rect frontRect = frontPt is { } fp
             ? new Rect(fp.X, fp.Y, _frontCardBorder.Bounds.Width * _stageZoomTransform.ScaleX, _frontCardBorder.Bounds.Height * _stageZoomTransform.ScaleY)
-            : _overlay.FrontCardRect;
+            : default;
         Rect backRect = hasBack && _backCardBorder.TranslatePoint(new Point(0, 0), _cardsHost) is { } bp
             ? new Rect(bp.X, bp.Y, _backCardBorder.Bounds.Width * _stageZoomTransform.ScaleX, _backCardBorder.Bounds.Height * _stageZoomTransform.ScaleY)
-            : _overlay.BackCardRect;
+            : default;
 
         double dx = _stageBounds?.X ?? 0, dy = _stageBounds?.Y ?? 0;
         double dw = _stageBounds?.Width ?? 0, dh = _stageBounds?.Height ?? 0;
@@ -2346,6 +2728,7 @@ internal sealed class MainWindow : Window
         var state = (frontRect, backRect, hasBack, showBox, _overlay.ShowRulers, dx, dy, dw, dh, rot,
             _stageZoomTransform.ScaleX, onBack, rotation);
         if (!force && state == _lastOverlayState) return;
+        bool viewChanged = frontRect != _lastOverlayState.Front || backRect != _lastOverlayState.Back;
         _lastOverlayState = state;
 
         _overlay.FrontCardRect = frontRect;
@@ -2356,43 +2739,47 @@ internal sealed class MainWindow : Window
         _overlay.PortraitDocH = dh;
         _overlay.PortraitRotationDeg = rot;
         _overlay.InvalidateVisual();
-        if (_frontStage.IsLiveDragActive)
-            ShowLiveDragGhost();
-        if (_backStage.IsLiveDragActive)
-            ShowLiveBackDragGhost();
+        if (_stagePointer is null) UpdateQuickTools();
+        if (_navigatorHost.IsVisible && (!movingPortrait || viewChanged)) _navigator.InvalidateVisual();
+        if (_frontStage.IsLiveDragActive || (movingPortrait && IsPortraitGesture))
+            ShowLiveDragGhost(_stageSelection == StageSelection.FrontPortrait ? geometry : null);
+        if (_backStage.IsLiveDragActive || (movingPortrait && IsBackPortraitGesture))
+            ShowLiveBackDragGhost(_stageSelection == StageSelection.BackPortrait ? _stageBounds : null);
     }
 
     private void UpdateModePillsStyle()
     {
         _modePillsBox.Background = _theme.InputBg;
         _modePillsBox.BorderBrush = _theme.Border;
-        _modeFrontBtn.IsEnabled = HasActivePortrait;
-        _modeBackBtn.IsVisible = _modeBackBtn.IsEnabled = HasBackImage;
-        _modeLogoBtn.IsVisible = _stageLogos.Count > 0;
+        _modeFrontBtn.IsEnabled = HasActivePortrait && _frontFrame.IsVisible;
+        _modeBackBtn.IsVisible = _modeBackBtn.IsEnabled = HasBackImage && _backFrame.IsVisible;
+        _modeLogoBtn.IsVisible = _stageLogos.Any(g => FaceVisible(g.Bounds.OnBackCard));
         StyleModePill(_modeCanvasBtn, _stageSelection == StageSelection.None);
         StyleModePill(_modeFrontBtn, _stageSelection == StageSelection.FrontPortrait);
         StyleModePill(_modeBackBtn, _stageSelection == StageSelection.BackPortrait);
         StyleModePill(_modeLogoBtn, _stageSelection == StageSelection.Logo);
+        _modeSnapBtn.Content = CanvasInput.SnapLabel(_snapping, _english);
+        StyleModePill(_modeSnapBtn, _snapping.Enabled);
+        StyleModePill(_guideManager, _overlay.GuideOptions.Locked);
+        _modeClearGuidesBtn.IsEnabled = !_overlay.GuideOptions.Locked;
         StyleModePill(_modeRulerBtn, _overlay.ShowRulers);
-        UiTheme.StyleButton(_modeClearGuidesBtn, Brushes.Transparent, _theme.DangerText, Brushes.Transparent, fontSize: 11, weight: FontWeight.SemiBold, padding: new Thickness(8, 3), radius: 4);
+        _theme.StyleClearGuides(_modeClearGuidesBtn);
     }
 
     private void StyleModePill(Button b, bool active)
     {
-        if (active)
-            UiTheme.StyleButton(b, _theme.Accent, _theme.AccentInk, _theme.Accent, fontSize: 11, weight: FontWeight.Bold, padding: new Thickness(8, 3), radius: 4);
-        else
-            UiTheme.StyleButton(b, Brushes.Transparent, _theme.Muted, Brushes.Transparent, fontSize: 11, weight: FontWeight.SemiBold, padding: new Thickness(8, 3), radius: 4);
+        _theme.StyleMode(b, active);
     }
 
     private void UpdateFlipButtonsStyle()
     {
-        UiTheme.StyleButton(_flipHBtn, _portraitFlipH ? _theme.AccentTint : _theme.InputBg, _portraitFlipH ? _theme.Accent : _theme.Text, _portraitFlipH ? _theme.AccentTintBorder : _theme.Border, fontSize: 11.5, padding: new Thickness(8, 5));
-        UiTheme.StyleButton(_flipVBtn, _portraitFlipV ? _theme.AccentTint : _theme.InputBg, _portraitFlipV ? _theme.Accent : _theme.Text, _portraitFlipV ? _theme.AccentTintBorder : _theme.Border, fontSize: 11.5, padding: new Thickness(8, 5));
+        _theme.StyleFlip(_flipHBtn, _portraitFlipH);
+        _theme.StyleFlip(_flipVBtn, _portraitFlipV);
     }
 
     private void ResetStageCamera()
     {
+        _stageWheel.Stop();
         _stagePanTransform.X = _stagePanTransform.Y = 0;
         _stageZoomTransform.ScaleX = _stageZoomTransform.ScaleY = 1;
         UpdatePortraitLabels();
@@ -2401,10 +2788,18 @@ internal sealed class MainWindow : Window
 
     private void ApplyTheme()
     {
+        StopTabMotion();
         if (Application.Current is not null)
-            Application.Current.RequestedThemeVariant = _lightTheme ? ThemeVariant.Light : ThemeVariant.Dark;
+            Application.Current.RequestedThemeVariant = _theme.Variant;
 
+        if (_appearanceStyles != null)
+        {
+            Classes.Remove("tf-industrial");
+            Styles.Remove(_appearanceStyles);
+        }
+        _appearanceStyles = _theme.InstallControlStyles(this);
         _activeCutoutView?.ApplyTheme(_theme);
+        ApplyWorkspaceTheme();
         Background = _theme.Bg;
         _topbar.Background = _theme.Panel;
         _topbar.BorderBrush = _theme.Border;
@@ -2428,11 +2823,12 @@ internal sealed class MainWindow : Window
         _status.Foreground = _theme.Muted;
         _dirText.Foreground = _theme.Muted;
         _stageHint.Foreground = _theme.Muted;
+        _cutoutEditingHint.Foreground = _theme.Accent;
         _zoomPill.Background = _theme.PanelAlt;
         _zoomPill.BorderBrush = _theme.Border;
         _zoomReadout.Foreground = _theme.Text;
 
-        var shadow = UiTheme.MakeShadow(_theme.ShadowColor);
+        var shadow = _theme.PreviewShadow;
         _frontCardBorder.Background = _theme.Checkerboard;
         _frontCardBorder.BorderBrush = _theme.Border;
         _frontCardBorder.BoxShadow = shadow;
@@ -2445,28 +2841,29 @@ internal sealed class MainWindow : Window
         _previewErrorBanner.Background = _theme.Panel;
         _previewErrorBanner.BorderBrush = _theme.DangerText;
         _previewErrorText.Foreground = _theme.DangerText;
-        UiTheme.StyleButton(_previewRetryBtn, _theme.Accent, _theme.AccentInk, _theme.Accent, fontSize: 11, weight: FontWeight.SemiBold, padding: new Thickness(8, 3));
-        UiTheme.StyleButton(_previewRelocateBtn, _theme.PanelAlt, _theme.Text, _theme.Border, fontSize: 11, padding: new Thickness(8, 3));
-        UiTheme.StyleButton(_previewRemovePortraitBtn, _theme.InputBg, _theme.DangerText, _theme.Border, fontSize: 11, padding: new Thickness(8, 3));
-        _overlay.SetTheme(_lightTheme);
+        _theme.StyleRetry(_previewRetryBtn);
+        _theme.StyleSmallAction(_previewRelocateBtn);
+        _theme.StyleSmallDanger(_previewRemovePortraitBtn);
+        _overlay.SetTheme(_theme);
 
         foreach (var d in _dividers) d.Background = _theme.Border;
-        foreach (var card in _sectionCards) { card.Background = _theme.PanelAlt; card.BorderBrush = _theme.Border; }
+        foreach (var card in _sectionCards)
+        {
+            card.Background = _theme.PanelAlt;
+            card.BorderBrush = _theme.Border;
+            card.CornerRadius = _theme.IsIndustrial ? new CornerRadius(3) : UiMetrics.Card;
+        }
+        _brandBadge.CornerRadius = _theme.IsIndustrial ? new CornerRadius(2) : UiMetrics.Field;
+        _templateSwitchBox.CornerRadius = _theme.IsIndustrial ? new CornerRadius(3) : UiMetrics.Selector;
+        _modePillsBox.CornerRadius = _theme.IsIndustrial ? new CornerRadius(3) : UiMetrics.Toolbar;
+        RefreshSectionTitles();
         foreach (var (title, _) in _sectionTitles) title.Foreground = _theme.Text;
         foreach (var (label, _) in _labels) label.Foreground = _theme.Muted;
         foreach (var (sw, _, hash) in _colorControls) { sw.BorderBrush = _theme.Border; hash.Foreground = _theme.Muted; }
         foreach (var gb in _gradientSwatchButtons) gb.BorderBrush = _theme.Border;
-        _portraitDropHost.Background = _theme.DropzoneBg;
-        _portraitDropHost.BorderBrush = _theme.DropzoneBorder;
-        _skinpassFrontDropHost.Background = _theme.DropzoneBg;
-        _skinpassFrontDropHost.BorderBrush = _theme.DropzoneBorder;
-        _skinpassBgDropHost.Background = _theme.DropzoneBg;
-        _skinpassBgDropHost.BorderBrush = _theme.DropzoneBorder;
-        _genericBackDropHost.Background = _theme.DropzoneBg;
-        _genericBackDropHost.BorderBrush = _theme.DropzoneBorder;
+        foreach (var host in new[] { _portraitDropHost, _skinpassFrontDropHost, _skinpassBgDropHost, _genericBackDropHost, _skinpassBackDropHost })
+            _theme.StyleDropzone(host);
         _genericBackTitle.Foreground = _theme.Text;
-        _skinpassBackDropHost.Background = _theme.DropzoneBg;
-        _skinpassBackDropHost.BorderBrush = _theme.DropzoneBorder;
         _skinpassFrontTitle.Foreground = _theme.Text;
         _skinpassBgTitle.Foreground = _theme.Text;
         _skinpassBackTitle.Foreground = _theme.Text;
@@ -2482,30 +2879,35 @@ internal sealed class MainWindow : Window
             cb.Foreground = _theme.Text;
 
         foreach (var b in new[] { _langBtn, _themeBtn, _libraryBtn, _exportCfgBtn, _importCfgBtn, _png, _psd })
-            UiTheme.StyleButton(b, _theme.PanelAlt, _theme.Text, _theme.Border, fontSize: 11.5, padding: new Thickness(8, 4));
-        UiTheme.StyleButton(_exportBoth, _theme.Accent, _theme.AccentInk, _theme.Accent, fontSize: 11.5, weight: FontWeight.Bold, padding: new Thickness(10, 4));
-        UiTheme.StyleButton(_resetViewBtn, _theme.PanelAlt, _theme.Text, _theme.Border, fontSize: 11, padding: new Thickness(8, 3));
-        UiTheme.StyleButton(_zoomOutBtn, _theme.PanelAlt, _theme.Text, _theme.Border, fontSize: 11, padding: new Thickness(6, 2));
-        UiTheme.StyleButton(_zoomInBtn, _theme.PanelAlt, _theme.Text, _theme.Border, fontSize: 11, padding: new Thickness(6, 2));
+            _theme.StyleHeader(b);
+        _theme.StyleExportAll(_exportBoth);
+        _theme.StyleExportOptions(_advancedExport);
+        _theme.StyleSmallAction(_resetViewBtn);
+        _theme.StyleZoom(_zoomOutBtn);
+        _theme.StyleZoom(_zoomInBtn);
+        foreach (var button in new[] { _undoCanvas, _redoCanvas, _historyButton, _helpButton, _projectButton, _toggleSidebar, _workspaceMenu, _zoomPill })
+            _theme.StyleToolbar(button);
         UpdateModePillsStyle();
         UpdateFlipButtonsStyle();
 
         foreach (var b in new[] { _importBgBtn, _importCustomLogoBtn, _resetPortraitBtn, _alphaResetBtn,
             _skinpassResetBtn, _skinpassImportLogoBtn })
-            UiTheme.StyleButton(b, _theme.InputBg, _theme.Text, _theme.Border, fontSize: 11.5, padding: new Thickness(8, 5));
+            _theme.StyleMedia(b);
         foreach (var b in new[] { _clearPortraitBtn, _clearBgBtn, _clearBackImgBtn, _skinpassClearFrontBtn })
-            UiTheme.StyleButton(b, _theme.InputBg, _theme.DangerText, _theme.Border, fontSize: 11.5, padding: new Thickness(8, 5));
-        UiTheme.StyleButton(_skinpassClearBgBtn, _theme.InputBg, _theme.DangerText, _theme.Border, fontSize: 11, padding: new Thickness(8, 3));
-        UiTheme.StyleButton(_skinpassClearBackBtn, _theme.InputBg, _theme.DangerText, _theme.Border, fontSize: 11, padding: new Thickness(8, 3));
-        UiTheme.StyleButton(_removeAkmtBtn, _theme.InputBg, _theme.DangerText, _theme.Border, fontSize: 11.5, padding: new Thickness(8, 5));
-        UiTheme.StyleButton(_cutoutSideBtn, _theme.AccentTint, _theme.Accent, _theme.AccentTintBorder, fontSize: 11.5, weight: FontWeight.SemiBold, padding: new Thickness(8, 5));
-        UiTheme.StyleButton(_skinpassCutoutBtn, _theme.AccentTint, _theme.Accent, _theme.AccentTintBorder, fontSize: 11.5, weight: FontWeight.SemiBold, padding: new Thickness(8, 6));
+            _theme.StyleMedia(b, danger: true);
+        _theme.StyleSmallDanger(_skinpassClearBgBtn);
+        _theme.StyleSmallDanger(_skinpassClearBackBtn);
+        _theme.StyleMedia(_removeAkmtBtn, danger: true);
+        _theme.StyleCutoutEntry(_cutoutSideBtn);
+        _theme.StyleCutoutEntry(_skinpassCutoutBtn, skinPass: true);
         _importPortraitBtn.Foreground = _theme.Text;
 
-        UiTheme.StyleButton(_importAkmtPillBtn, Brushes.Transparent, _theme.Accent, _theme.AccentTintBorder, fontSize: 11, weight: FontWeight.SemiBold, padding: new Thickness(8, 3), radius: 5);
+        _theme.StyleTemplateAction(_importAkmtPillBtn);
+        _theme.StyleTemplateAction(_allTemplates);
 
         UpdateTemplatePillsStyle();
         UpdateTabButtonsStyle();
+        ApplyWorkbench();
         UpdateBinaryPillsStyle();
         foreach (var sb in _sliderBoxes)
             UiTheme.StyleSliderBox(sb, _theme);
@@ -2521,36 +2923,28 @@ internal sealed class MainWindow : Window
         _templatePills.Clear();
         foreach (var tpl in _templateItems)
         {
-            var captured = tpl;
-            string prefix = tpl.Id.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) ? "✦ " : "";
-            var btn = new Button { Content = prefix + (_english ? tpl.EnglishName : tpl.ChineseName), Margin = new Thickness(1.5), Focusable = false };
-            btn.Click += async (_, _) =>
-            {
-                if (_selectedTemplate?.Id == captured.Id) return;
-                if (_activeTab == PreviewTab.Cutout && !await ConfirmLeaveCutoutAsync())
-                    return;
-                _selectedTemplate = captured;
-                UpdateTemplatePillsStyle();
-                ApplyTemplateDefaults();
-                SavePrefs();
-            };
+            string label = PillLabel(tpl);
+            var btn = new Button { Content = new TextBlock { Text = label, MaxWidth = 240, TextTrimming = TextTrimming.CharacterEllipsis },
+                Margin = new Thickness(1.5), Focusable = false };
+            InstallStyleTip(btn, tpl);
+            btn.Click += async (_, _) => await ChooseTemplateAsync(tpl);
             _templatePills.Add((btn, tpl));
             _templatePillsPanel.Children.Add(btn);
         }
         _importAkmtPillBtn.Margin = new Thickness(4, 1.5, 1.5, 1.5);
-        _templatePillsPanel.Children.Add(_importAkmtPillBtn);
+        _removeAkmtBtn.Margin = new Thickness(4, 1.5, 1.5, 1.5);
         UpdateTemplatePillsStyle();
     }
 
     private void UpdateTemplatePillsStyle()
     {
+        RevealTemplate();
+        int position = _templatePills.FindIndex(item => item.Def.Id == _selectedTemplate?.Id) + 1;
+        _templateIndex.Text = $"{position:00} / {_templatePills.Count:00}";
         foreach (var (btn, def) in _templatePills)
         {
             bool active = _selectedTemplate is not null && string.Equals(def.Id, _selectedTemplate.Id, StringComparison.OrdinalIgnoreCase);
-            if (active)
-                UiTheme.StyleButton(btn, _theme.Accent, _theme.AccentInk, _theme.Accent, fontSize: 11, weight: FontWeight.SemiBold, padding: new Thickness(8, 3), radius: 5);
-            else
-                UiTheme.StyleButton(btn, Brushes.Transparent, _theme.Muted, Brushes.Transparent, fontSize: 11, weight: FontWeight.Medium, padding: new Thickness(8, 3), radius: 5);
+            _theme.StyleTemplate(btn, active);
         }
     }
 
@@ -2566,7 +2960,7 @@ internal sealed class MainWindow : Window
             Field(en => I18n.T(en, "Logo 模式", "Logo Mode"), _logoMode),
             Field(en => I18n.T(en, "Logo 文字", "Logo Text"), _logoText),
             _logoTint,
-            Field(en => I18n.T(en, "Logo 旋转", "Logo Rot"), _logoRot),
+            NumberInput(en => I18n.T(en, "Logo 旋转", "Logo Rot"), _logoRot),
             TwoCol(Field(en => I18n.T(en, "水印文字", "Watermark"), _wmText), ColorField(en => I18n.T(en, "水印色", "WM Color"), _wmColor)),
             SliderField(en => I18n.T(en, "水印缩放", "WM Scale"), _wmScale, v => $"{Math.Round(v * 100)}%"),
             SliderField(en => I18n.T(en, "水印透明度", "WM Opacity"), _wmOpacity, v => $"{Math.Round(v * 100)}%"),
@@ -2581,7 +2975,7 @@ internal sealed class MainWindow : Window
         {
             Field(en => I18n.T(en, "服装品牌 Logo", "Outfit Brand"), _brandSelect),
             SliderField(en => I18n.T(en, "品牌缩放", "Brand Scale"), _brandScale, v => $"{Math.Round(v * 100)}%"),
-            TwoCol(Field(en => I18n.T(en, "品牌 X", "Brand X"), _brandX), Field(en => I18n.T(en, "品牌 Y", "Brand Y"), _brandY))
+            TwoCol(NumberInput(en => I18n.T(en, "品牌 X", "Brand X"), _brandX), NumberInput(en => I18n.T(en, "品牌 Y", "Brand Y"), _brandY))
         }
     };
 
@@ -2611,24 +3005,34 @@ internal sealed class MainWindow : Window
         return new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 8, Children = { left, right } };
     }
 
+    private StackPanel NumberInput(Func<bool, string> name, TextBox box)
+    {
+        var panel = Field(name, box);
+        WireNumber(_fieldLabels[box], box);
+        return panel;
+    }
+
     private StackPanel Field(Func<bool, string> labelText, Control control)
     {
-        var label = new TextBlock { Text = labelText(_english), Foreground = _theme.Muted, FontSize = 11 };
+        var label = new TextBlock { Text = labelText(_english), Foreground = _theme.Muted, FontSize = UiTypography.Small };
         _labels.Add((label, labelText));
+        RegisterField(label, control);
+
         return new StackPanel { Spacing = 3, Children = { label, control } };
     }
 
     private StackPanel ColorField(Func<bool, string> labelText, TextBox box)
     {
-        var label = new TextBlock { Text = labelText(_english), Foreground = _theme.Muted, FontSize = 11 };
+        var label = new TextBlock { Text = labelText(_english), Foreground = _theme.Muted, FontSize = UiTypography.Small };
         _labels.Add((label, labelText));
-        var swatchFill = new Border { CornerRadius = new CornerRadius(4) };
+        RegisterField(label, box);
+        var swatchFill = new Border { CornerRadius = UiMetrics.Field };
         var swatchBtn = new Button
         {
             Width = 28,
             Height = 26,
             Padding = new Thickness(2),
-            CornerRadius = new CornerRadius(5),
+            CornerRadius = UiMetrics.Tile,
             BorderBrush = _theme.Border,
             BorderThickness = new Thickness(1),
             Background = Brushes.Transparent,
@@ -2641,9 +3045,7 @@ internal sealed class MainWindow : Window
             var picker = new PsColorPickerWindow(box.Text ?? "#159ecf", _swatches, _theme, _english);
             if (await picker.ShowDialog<bool?>(this) == true && picker.SelectedHex is { } hex)
             {
-                box.Text = hex;
-                if (ReferenceEquals(box, _color) || ReferenceEquals(box, _colorBottom))
-                    RecordActiveGradient();
+                UseColor(box, hex);
             }
         };
         if (ReferenceEquals(box, _color) || ReferenceEquals(box, _colorBottom))
@@ -2652,18 +3054,18 @@ internal sealed class MainWindow : Window
             box.KeyDown += (_, e) => { if (e.Key == Key.Enter) RecordActiveGradient(); };
         }
 
-        var hash = new TextBlock { Text = "", IsVisible = false, FontSize = 12, FontWeight = FontWeight.SemiBold, Foreground = _theme.Muted, VerticalAlignment = VerticalAlignment.Center };
+        var hash = new TextBlock { Text = "", IsVisible = false, FontSize = UiTypography.Body, FontWeight = FontWeight.SemiBold, Foreground = _theme.Muted, VerticalAlignment = VerticalAlignment.Center };
         _colorControls.Add((swatchBtn, box, hash));
-        UiTheme.UpdateSwatch(swatchFill, box.Text);
-        box.TextChanged += (_, _) => UiTheme.UpdateSwatch(swatchFill, box.Text);
-        box.FontFamily = new FontFamily("Consolas, Cascadia Mono, monospace");
-        box.FontSize = 11.5;
+        ArtworkSwatches.UpdateSwatch(swatchFill, box.Text);
+        box.TextChanged += (_, _) => ArtworkSwatches.UpdateSwatch(swatchFill, box.Text);
+        box.FontFamily = UiTypography.ColorValue;
+        box.FontSize = UiTypography.Compact;
 
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 6 };
         row.Children.Add(swatchBtn);
         Grid.SetColumn(box, 1);
         row.Children.Add(box);
-        return new StackPanel { Spacing = 3, Children = { label, row } };
+        return new StackPanel { Spacing = 3, Children = { PaletteHeader(label, box), row } };
     }
 
     private void RebuildGradientSwatches()
@@ -2675,15 +3077,15 @@ internal sealed class MainWindow : Window
             var item = g;
             var fill = new Border
             {
-                CornerRadius = new CornerRadius(4),
-                Background = UiTheme.MakeDiagonalGradient(item.Top, item.Bottom)
+                CornerRadius = UiMetrics.Field,
+                Background = ArtworkSwatches.MakeDiagonalGradient(item.Top, item.Bottom)
             };
             var btn = new Button
             {
                 Width = 28,
                 Height = 26,
                 Padding = new Thickness(2),
-                CornerRadius = new CornerRadius(5),
+                CornerRadius = UiMetrics.Tile,
                 BorderBrush = _theme.Border,
                 BorderThickness = new Thickness(1),
                 Background = Brushes.Transparent,
@@ -2728,10 +3130,15 @@ internal sealed class MainWindow : Window
 
     private StackPanel SliderField(Func<bool, string> labelText, Slider slider, Func<double, string> format)
     {
-        var label = new TextBlock { Text = labelText(_english), Foreground = _theme.Muted, FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+        var label = new TextBlock { Text = labelText(_english), Foreground = _theme.Muted, FontSize = UiTypography.Small, VerticalAlignment = VerticalAlignment.Center };
         _labels.Add((label, labelText));
         bool isPct = format(1.0).Contains('%') && slider.Maximum <= 10.0;
-        var box = UiTheme.CreateEditableSliderBox(slider, format, displayScale: isPct ? 100.0 : 1.0, width: 56, fontSize: 11);
+        if (isPct) format = v => $"{v * 100:0.#}%";
+        if (slider == _portraitRotSlider) format = v => $"{v:0.#}°";
+        if (slider == _barcodeRatio || slider == _alphaGamma) format = v => v.ToString("0.0##", CultureInfo.InvariantCulture);
+        var box = UiTheme.CreateEditableSliderBox(slider, format, displayScale: isPct ? 100.0 : 1.0, width: 59, fontSize: UiTypography.Small, arithmetic: true);
+        RegisterField(label, slider);
+        WireNumber(label, box, slider, isPct ? 100 : 1);
         UiTheme.StyleSliderBox(box, _theme);
         _sliderBoxes.Add(box);
         var head = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 1) };
@@ -2741,11 +3148,15 @@ internal sealed class MainWindow : Window
         return new StackPanel { Spacing = 1, Children = { head, slider } };
     }
 
+    private TextBox[] ParameterTextBoxes() => new[] { _name, _chineseName, _alter, _number, _faction, _code, _signature, _signatureColor, _color, _colorBottom, _barcodeCustom, _stripTop, _stripMid, _stripBot, _eliteTopStrip, _gradBot, _pass1BarcodeColor, _as25Left, _as25Right, _backTextX, _backTextY, _backSilX, _backSilY, _ramCharName, _ramTop1, _ramTop2, _ramSideBold, _ramSideLight, _ramCopyright, _logoText, _logoX, _logoY, _logoRot, _wmText, _wmColor, _hangtagSkinName, _hangtagBrand, _hangtagTheme, _hangtagKeywords, _hangtagBackInk, _hangtagBackGrad, _brandX, _brandY, _cardTag, _cardSubClass, _badgeTheme, _badgeInk, _badgeNewOp, _badgeLogo, _npPrimary, _npSecondary, _npBackBlock, _npLine1, _npLine2, _npLine1Color, _npLine2Color, _floppyShutter, _floppyFrontSigX, _floppyFrontSigY, _floppyBackSigX, _floppyBackSigY, _portraitX, _portraitY, _backImgX, _backImgY };
+
     private void WireChangeEvents()
     {
-        foreach (var box in new[] { _name, _chineseName, _alter, _number, _faction, _code, _signature, _signatureColor, _color, _colorBottom, _barcodeCustom, _stripTop, _stripMid, _stripBot, _eliteTopStrip, _gradBot, _pass1BarcodeColor, _as25Left, _as25Right, _backTextX, _backTextY, _backSilX, _backSilY, _ramCharName, _ramTop1, _ramTop2, _ramSideBold, _ramSideLight, _ramCopyright, _logoText, _logoX, _logoY, _logoRot, _wmText, _wmColor, _hangtagSkinName, _hangtagBrand, _hangtagTheme, _hangtagKeywords, _hangtagBackInk, _hangtagBackGrad, _brandX, _brandY, _cardTag, _cardSubClass, _badgeTheme, _badgeInk, _badgeNewOp, _badgeLogo, _npPrimary, _npSecondary, _npBackBlock, _npLine1, _npLine2, _npLine1Color, _npLine2Color, _floppyShutter, _floppyFrontSigX, _floppyFrontSigY, _floppyBackSigX, _floppyBackSigY, _portraitX, _portraitY, _backImgX, _backImgY })
-            box.TextChanged += (_, _) =>
+        foreach (var box in ParameterTextBoxes())
+            // TextChanged runs after the suppression scope and can dirty a freshly opened project.
+            box.TextChanging += (_, _) =>
             {
+                if (!UpdateOffset(box)) return;
                 if (!_suppressSchedule)
                 {
                     if (ReferenceEquals(box, _name) && _barcodeSync.IsChecked == true)
@@ -2780,7 +3191,7 @@ internal sealed class MainWindow : Window
                 else
                     Schedule();
                 if (box == _logoX || box == _logoY || box == _brandX || box == _brandY)
-                    ScheduleLogoPreferences();
+                    QueuePreferences();
             };
         foreach (var cb in new[] { _solidColor, _barcodeSync, _barcodeStartStop, _pass1BarcodeSyncTheme, _backSilSync, _logoTint, _wmHatched, _wmOutline, _wmMirrored, _hangtagBrandTop, _npHoleBox, _alphaLevels })
             cb.IsCheckedChanged += (_, _) =>
@@ -2822,7 +3233,7 @@ internal sealed class MainWindow : Window
                 }
                 else Schedule();
                 if (sl == _logoScale || sl == _brandScale)
-                    ScheduleLogoPreferences();
+                    QueuePreferences();
             };
         foreach (var ddl in new[] { _classSelect, _logoMode, _brandSelect, _factionSelect, _endfieldBgBlend, _endfieldLogoBlend, _nameplateBg })
             ddl.SelectionChanged += (_, _) => Schedule();
@@ -2897,14 +3308,16 @@ internal sealed class MainWindow : Window
     {
         _statusFormatter = formatter;
         _status.Text = formatter(_english);
+        ToolTip.SetTip(_status, _status.Text);
     }
 
     private void UpdateDirText()
     {
         string fallback = _paths.IsFallback ? I18n.T(_english, "  ·  已回退", "  ·  fallback") : "";
         _dirText.Text = I18n.T(_english,
-            $"数据目录  {_paths.UserData}{fallback}  ·  外部模板 {_akmtStore.Packages.Count}  ·  自定义阵营 {_library.Data.Factions.Count}",
-            $"Data  {_paths.UserData}{fallback}  ·  External {_akmtStore.Packages.Count}  ·  Custom Factions {_library.Data.Factions.Count}");
+            $"外部模板 {_akmtStore.Packages.Count}  ·  自定义阵营 {_library.Data.Factions.Count}  ·  数据目录{fallback}",
+            $"External {_akmtStore.Packages.Count}  ·  Custom factions {_library.Data.Factions.Count}  ·  Data folder{fallback}");
+        ToolTip.SetTip(_dirText, _paths.UserData + (_paths.IsFallback ? Environment.NewLine + _paths.FallbackReason : ""));
     }
 
     private string GetActive3DThemeColor()
@@ -2933,6 +3346,8 @@ internal sealed class MainWindow : Window
 
     private void ClearDragLayers()
     {
+        _sandwichRevision++;
+        _sandwichBusy = false;
         HideLiveDragGhost();
         _frontStage.SetDragLayers(null, null, null);
         _dragMaskBrush = null;
@@ -2959,6 +3374,8 @@ internal sealed class MainWindow : Window
 
     private void ClearBackDragLayers()
     {
+        _backSandwichRevision++;
+        _backSandwichBusy = false;
         HideLiveBackDragGhost();
         _backStage.SetDragLayers(null, null, null);
         _backMaskBrush = null;
@@ -2970,7 +3387,7 @@ internal sealed class MainWindow : Window
         _backDragLayersCurrent = false;
     }
 
-    private void ShowLiveBackDragGhost()
+    private void ShowLiveBackDragGhost(StageTransformBounds? geometry = null)
     {
         if (_backProxyBmp is null || _selectedTemplate is not { } tpl || !HasBackImage) return;
         if (_backDimensionsAssetId != _backImgMedia.AssetId)
@@ -2981,8 +3398,8 @@ internal sealed class MainWindow : Window
             _backWidth = codec?.Info.Width ?? 0;
             _backHeight = codec?.Info.Height ?? 0;
         }
-        if (StageElementPlacement.ComputeBackPortraitRect(tpl, _backWidth, _backHeight,
-            (float)_backImgScale.Value, StageOffset(_backImgX), StageOffset(_backImgY)) is not { } bounds)
+        if ((geometry ?? StageElementPlacement.ComputeBackPortraitRect(tpl, _backWidth, _backHeight,
+            (float)_backImgScale.Value, StageOffset(_backImgX), StageOffset(_backImgY))) is not { } bounds)
             return;
         bool layered = _backDragLayersCurrent && string.Equals(_backDragTemplateId, tpl.Id, StringComparison.OrdinalIgnoreCase);
         double opacity = tpl.Id == "skinpass" ? _skinpassBackOp.Value
@@ -3083,23 +3500,23 @@ internal sealed class MainWindow : Window
         }
     }
 
-    private void ShowLiveDragGhost()
+    private void ShowLiveDragGhost((StageTransformBounds Bounds, double Rotation)? geometry = null)
     {
         if (_portraitProxyBmp is null || _selectedTemplate is not { } tpl) return;
-        var (bounds, angle) = GetFrontBounds(tpl);
+        var (bounds, angle) = geometry ?? GetFrontBounds(tpl);
         bool layered = _dragLayersCurrent && _dragPlacement?.TemplateId == tpl.Id;
         Rect? background = null;
         if (layered && _dragLinkedBackgroundBmp is { } bmp)
         {
-            float.TryParse(_portraitX.Text, out float offsetX);
-            float.TryParse(_portraitY.Text, out float offsetY);
+            var offsetX = StageOffset(_portraitX);
+            var offsetY = StageOffset(_portraitY);
             var (x, y, w, h) = PortraitPlacement.ComputeRect(tpl.Id, tpl.Width, tpl.Height,
                 bmp.PixelSize.Width, bmp.PixelSize.Height, (float)_portraitScale.Value, offsetX, offsetY);
             background = new Rect(x, y, w, h);
         }
         _frontStage.ShowLiveDrag(tpl.Width, tpl.Height,
             bounds.X, bounds.Y, bounds.Width, bounds.Height,
-            angle, _portraitFlipH, _portraitFlipV, layered, background);
+            angle, _portraitFlipH, _portraitFlipV, layered, background, crop: _portraitCrop);
     }
 
     private void HideLiveDragGhost()
@@ -3233,6 +3650,7 @@ internal sealed class MainWindow : Window
         _frontCardTag.Text = HasActivePortrait
             ? I18n.T(_english, "左键拖立绘 · 中键/空格拖画布", "Drag portrait · Space/Middle pan")
             : I18n.T(_english, "可直接拖入 PNG / PSD", "Drop PNG / PSD here");
+        ToolTip.SetTip(_frontCardLabel, _frontCardTag.Text);
         _backCardLabel.Text = I18n.T(_english, "背面预览", "Back Preview");
 
         string frontName = !string.IsNullOrWhiteSpace(_portraitFilePath)
@@ -3270,6 +3688,8 @@ internal sealed class MainWindow : Window
             ? (_bgFileName ?? I18n.T(_english, "已加载拱形窗背景", "Arch background loaded"))
             : I18n.T(_english, "点击或拖入背景图 / 分层 PSD", "Click or drop background / layered PSD");
         SetDropzoneLabel(_skinpassBgDropBtn, bgLabel, hasBg ? _bgFileName : I18n.T(_english, "可选：拖入完整立绘 / 背景图，或分层 PSD", "Optional: drop full art / background or layered PSD"));
+        UpdateThumbnails();
+        RefreshAssetActions();
     }
 
     private void UpdateCutoutButtonState(TemplateDefinition? template)
@@ -3292,20 +3712,25 @@ internal sealed class MainWindow : Window
     private static bool SupportsCustomLogo(string? id) => id is "ram" or "pass1" or "elite" or "card"
         or "nameplate" or "floppy" or "skinpass" or "hangtag";
 
-    private async Task ClearFrontPortraitAsync()
+    private async Task<bool> ClearFrontPortraitAsync(bool confirmed = false)
     {
-        if (_activeTab == PreviewTab.Cutout)
-        {
-            if (!await ConfirmLeaveCutoutAsync())
-                return;
-            SwitchTabCore(PreviewTab.Cards);
-        }
+        if (_activeTab == PreviewTab.Cutout || !HasActivePortrait) return false;
+        var revision = _portraitAssetRev;
+        if (!confirmed && await ShowChoiceDialogAsync(
+                I18n.T(_english, "清除正面立绘？", "Clear Front Portrait?"),
+                I18n.T(_english, "将同时清除蒙版和裁切。可在当前画布中撤销。",
+                    "Also clears the mask and crop. Undo is available on this canvas."),
+                I18n.ClearPortrait(_english), null, I18n.T(_english, "取消", "Cancel"), defaultCancel: true) != 0)
+            return false;
+        if (_closed || revision != _portraitAssetRev || _activeTab == PreviewTab.Cutout) return false;
         _importCoordinator.InvalidateSlot(ImportSlotKind.FrontPortrait);
+        ForgetLink();
         _portraitMedia = ImmutableMediaBytes.Empty;
         _portraitFilePath = null;
-        _portraitAssetRev++;
+        NextPortraitRevision();
         _portraitNatW = _portraitNatH = 0;
         _portraitMask = null;
+        _portraitCrop = null;
         _stageSelection = StageSelection.None;
         ClearPortraitProxy();
         ClearDragLayers();
@@ -3314,30 +3739,47 @@ internal sealed class MainWindow : Window
         UpdatePortraitLabels();
         SyncOverlay();
         Schedule();
+        return true;
     }
 
     private void ApplyLanguage()
     {
+        StopTabMotion();
+        UpdateSidebar();
+        UpdateCanvasHints();
+        RefreshGroups();
+        ToolTip.SetTip(_previousTemplates, PT("向前浏览模板", "Previous templates"));
+        ToolTip.SetTip(_nextTemplates, PT("向后浏览模板", "Next templates"));
+        ToolTip.SetTip(_workspaceMenu, PT("外观、专注、成品预览和布局还原", "Appearance, focus, clean preview and reset layout"));
         _activeCutoutView?.ApplyLanguage(_english);
-        Title = I18n.AppTitle(_english, _catalog.Edition.ToString());
+        _cutoutEditingHint.Text = I18n.T(_english, "换图会在工作台试用，应用后才替换正面。请返回主画布后清除立绘。", "Try replacements in Studio. Apply to replace the front, or return to the canvas to clear it.");
+        _undoCanvas.Content = I18n.T(_english, "撤销", "Undo");
+        _redoCanvas.Content = I18n.T(_english, "重做", "Redo");
+        ToolTip.SetTip(_undoCanvas, I18n.T(_english, "撤销构图和参数更改 (Ctrl+Z)", "Undo placement and parameters (Ctrl+Z)"));
+        ToolTip.SetTip(_redoCanvas, I18n.T(_english, "重做构图和参数更改 (Ctrl+Y / Ctrl+Shift+Z)", "Redo placement and parameters (Ctrl+Y / Ctrl+Shift+Z)"));
+        UpdateProjectTitle();
+        RefreshActivity();
         _brandTitle.Text = _selectedTemplate is null
             ? I18n.T(_english, "明日方舟周边生成器", "Arknights Merch Studio")
             : (_english ? _selectedTemplate.EnglishName : _selectedTemplate.ChineseName);
+        ToolTip.SetTip(_brandTitle, _brandTitle.Text);
         _brandBadgeText.Text = _catalog.Edition == Edition.Lite
             ? I18n.T(_english, "600 DPI · 内置精简版", "600 DPI · Lite")
             : I18n.T(_english, "600 DPI · 8-bit PSD", "600 DPI · 8-bit PSD");
 
         _langBtn.Content = _english ? "中文" : "EN";
-        _themeBtn.Content = _lightTheme ? I18n.T(_english, "暗色", "Dark") : I18n.T(_english, "亮色", "Light");
+        RefreshAppearanceButton();
         _libraryBtn.Content = I18n.T(_english, "自定义图库", "Library");
-        _exportCfgBtn.Content = I18n.T(_english, "保存配置", "Save JSON");
+        _exportCfgBtn.Content = I18n.T(_english, "保存参数", "Save JSON");
         ToolTip.SetTip(_exportCfgBtn, I18n.T(_english, "仅保存模板排版与配色参数，不包含立绘素材或本地路径", "Saves layout & color parameters only (no images or local paths)"));
-        _importCfgBtn.Content = I18n.T(_english, "读取配置", "Load JSON");
+        _importCfgBtn.Content = I18n.T(_english, "读取参数", "Load JSON");
         ToolTip.SetTip(_importCfgBtn, I18n.T(_english, "恢复配置 JSON 中的参数设置，保留当前已加载素材", "Applies saved parameters while keeping currently loaded media"));
         _png.Content = I18n.T(_english, "导出 PNG", "Promo PNG");
         _psd.Content = I18n.T(_english, "导出 PSD", "Print PSD");
-        _exportBoth.Content = I18n.T(_english, "一键全部导出", "Export Both");
+        WorkbenchLabels();
         _importAkmtPillBtn.Content = I18n.T(_english, "+ 导入模板", "+ Import .akmt");
+        _allTemplates.Content = DropdownLabel(PT("全部模板", "Templates"), _theme.Accent);
+        global::Avalonia.Automation.AutomationProperties.SetName(_allTemplates, PT("全部模板", "Templates"));
         _previewRetryBtn.Content = I18n.T(_english, "重试预览", "Retry");
         _previewRelocateBtn.Content = I18n.T(_english, "重新定位原图", "Relocate Source");
         _previewRemovePortraitBtn.Content = I18n.T(_english, "移除立绘", "Remove Portrait");
@@ -3347,21 +3789,22 @@ internal sealed class MainWindow : Window
         UpdateBackImageLabels();
         _importCustomLogoBtn.Content = I18n.T(_english, "自定义 Logo", "Custom Logo");
         _clearPortraitBtn.Content = I18n.ClearPortrait(_english);
-        _removeAkmtBtn.Content = I18n.RemoveAkmt(_english);
+        _removeAkmtBtn.Content = I18n.T(_english, "移除当前模板…", "Remove Template…");
         _resetPortraitBtn.Content = I18n.T(_english, "重置立绘", "Reset Portrait");
         _cutoutSideBtn.Content = I18n.T(_english, "钢笔抠图", "Pen Cutout");
 
-        _tabCardsBtn.Content = I18n.T(_english, "正反面预览", "Front / Back");
-        _tabPromoBtn.Content = I18n.T(_english, "宣传拼版", "Promo Sheet");
-        _tab3dBtn.Content = I18n.T(_english, "3D 亚克力", "3D Acrylic");
-        _tabLayersBtn.Content = I18n.T(_english, "图层检查", "Layers");
-        _tabCutoutBtn.Content = I18n.T(_english, "抠图工作台", "Cutout Studio");
-        _stageHint.Text = I18n.T(_english, "Alt+滚轮缩放 · Ctrl/Shift+滚轮左右移 · 空格+拖动平移 · 拖标尺拉参考线", "Alt+Scroll zoom · Ctrl/Shift+Scroll H-pan · Space+Drag pan");
+        ApplyCanvasView();
+        ToolTip.SetTip(_stageHint, I18n.T(_english, "Ctrl/Shift+滚轮左右移 · 拖标尺拉参考线", "Ctrl/Shift+Scroll to pan horizontally · Drag guides from rulers"));
         _resetViewBtn.Content = I18n.T(_english, "适应", "Fit");
         _modeCanvasBtn.Content = I18n.T(_english, "缩放模板", "Canvas");
         _modeFrontBtn.Content = I18n.T(_english, "选中正面立绘", "Select Portrait");
         _modeBackBtn.Content = I18n.T(_english, "选中背面立绘", "Back Portrait");
         _modeLogoBtn.Content = I18n.T(_english, "选中 Logo", "Select Logo");
+        _guideManager.Content = I18n.T(_english, "管理线 ▾", "Guides ▾");
+        _historyButton.Content = I18n.T(_english, "历史 ▾", "History ▾");
+        ToolTip.SetTip(_guideManager, I18n.T(_english, "基准线坐标、方向、锁定与隐藏", "Guide position, direction, lock and visibility"));
+        ToolTip.SetTip(_helpButton, I18n.T(_english, "快捷键帮助 (F1)", "Shortcuts (F1)"));
+        _modeSnapBtn.Content = CanvasInput.SnapLabel(_snapping, _english);
         _modeRulerBtn.Content = I18n.T(_english, "标尺/基准线", "Rulers/Guides");
         _modeClearGuidesBtn.Content = I18n.T(_english, "清除基准线", "Clear Guides");
         _flipHBtn.Content = I18n.T(_english, "水平翻转", "Flip H");
@@ -3394,7 +3837,8 @@ internal sealed class MainWindow : Window
         _signatureColor.PlaceholderText = I18n.T(_english, "留空随主题", "Follow theme");
         _npLine1Color.PlaceholderText = I18n.T(_english, "留空随主色", "Follow primary");
         _npLine2Color.PlaceholderText = I18n.T(_english, "留空随主色", "Follow primary");
-        _advancedExpander.Header = I18n.T(_english, "进阶自定义（全部文字 / Logo / 水印 / 字体）", "Advanced (Labels / Logo / Watermark / Font)");
+        _advancedExpander.Header = PT("进阶自定义", "Advanced");
+        ToolTip.SetTip(_advancedExpander, PT("全部文字 / Logo / 水印 / 字体", "Labels / Logo / Watermark / Font"));
 
         int prevLogoMode = _logoMode.SelectedIndex;
         _suppressSchedule = true;
@@ -3407,9 +3851,11 @@ internal sealed class MainWindow : Window
         }
         finally { _suppressSchedule = false; }
 
-        foreach (var (title, text) in _sectionTitles) title.Text = text(_english);
+        RefreshSectionTitles();
         foreach (var (label, text) in _labels) label.Text = text(_english);
         UpdateTemplateDynamicLabels();
+        StyleParameters();
+        StylePalette();
         RebuildTemplatePills();
         UpdateBinaryPillsStyle();
         UpdateDirText();
@@ -3419,6 +3865,7 @@ internal sealed class MainWindow : Window
         _acrylic3DView.ApplyThemeAndLanguage(_theme, _english);
         _layersView.ApplyThemeAndLanguage(_theme, _english);
         _status.Text = _statusFormatter is not null ? _statusFormatter(_english) : I18n.DropHint(_english);
+        ToolTip.SetTip(_status, _status.Text);
     }
 
     private void UpdateTemplateDynamicLabels()
@@ -3439,6 +3886,7 @@ internal sealed class MainWindow : Window
     private void ReloadTemplateList(string? selectId)
     {
         _templateItems.Clear();
+        _styleCache.Clear();
         _templateItems.AddRange(_catalog.Templates);
         foreach (var pkg in _akmtStore.Packages.OrderBy(p => p.Id, StringComparer.OrdinalIgnoreCase))
             _templateItems.Add(pkg.ToDefinition());
@@ -3449,25 +3897,48 @@ internal sealed class MainWindow : Window
         UpdateDirText();
     }
 
-    private void ApplyTemplateDefaults()
+    private void ApplyTemplateDefaults() => ApplyTemplate(keepEdits: false);
+
+    private void ApplyTemplate(bool keepEdits)
     {
+        _stageWheel.Stop();
+        _sidebarScroll.Scroll.Stop();
+        _templateScroll.Scroll.Stop();
+        StopSampling();
+        if (FocusManager?.GetFocusedElement() is TextBox focused && _numbers.ContainsKey(focused))
+            FocusManager.Focus(null);
         if (_selectedTemplate is not { } template) return;
+        if (_proof.IsVisible) ToggleProof();
         bool templateChanged = !string.Equals(_activeTemplateId, template.Id, StringComparison.OrdinalIgnoreCase);
         if (templateChanged)
         {
+            _face = CanvasFace.Both;
+            _frontFrame.IsVisible = true;
+            UpdateCanvasLabel();
+            UpdatePrintGuides();
             _stageSelection = StageSelection.None;
             _stageLogos = [];
             _logoOnBack = false;
         }
         if (_activeTemplateId is not null && templateChanged)
         {
+            _cardGuides[_activeTemplateId] = new(_guideSnapshot, _overlay.GuideOptions, _overlay.ShowRulers);
             var prevDef = _templateItems.FirstOrDefault(t => string.Equals(t.Id, _activeTemplateId, StringComparison.OrdinalIgnoreCase));
-            if (prevDef is not null) _savedByTemplate[_activeTemplateId] = BuildSnapshot(prevDef);
+            if (prevDef is not null) _savedByTemplate[_activeTemplateId] = WithoutFront(BuildSnapshot(prevDef));
             _slotNamesByTemplate[_activeTemplateId] = new TemplateSlotNames(_bgFileName, _backImgFileName);
         }
-        if (templateChanged && _activeTab == PreviewTab.Cutout) SwitchTabCore(PreviewTab.Cards);
+        if (_activeTab == PreviewTab.Cutout) SwitchTabCore(PreviewTab.Cards);
         _activeTemplateId = template.Id;
+        _browse.Visit(template.Id);
         if (templateChanged)
+        {
+            var settings = _cardGuides.GetValueOrDefault(template.Id) ?? new([], new(), false);
+            _overlay.ShowRulers = settings.Visible;
+            _overlay.GuideOptions = settings.Options;
+            RestoreGuides(settings.Lines);
+            UpdateRulerLabelMargin();
+        }
+        if (templateChanged || keepEdits)
         {
             _revision++;
             _exportGuard.OnTemplateChanged(template.Id, _revision);
@@ -3490,6 +3961,7 @@ internal sealed class MainWindow : Window
         var extPkg = isExt ? _akmtStore.TryGet(id) : null;
         var extManifest = extPkg?.Manifest;
         _brandTitle.Text = _english ? template.EnglishName : template.ChineseName;
+        ToolTip.SetTip(_brandTitle, _brandTitle.Text);
         _removeAkmtBtn.IsVisible = isExt && extPkg?.IsInstalled == true;
         UpdateCutoutButtonState(template);
         UpdateTemplatePillsStyle();
@@ -3556,20 +4028,20 @@ internal sealed class MainWindow : Window
         _factionTextField.IsVisible = id is "ram" or "pass1" or "pass2" or "as25" || extManifest?.SupportsFactionText == true;
         _advancedCard.IsVisible = _ramSection.IsVisible || _factionTextField.IsVisible;
 
-        var defaults = _savedByTemplate.TryGetValue(id, out var cached)
-            ? cached
-            : isExt
-                ? new DocumentSnapshot(template.TemplateId)
-                {
-                    EnglishName = !string.IsNullOrWhiteSpace(extManifest?.DefaultEnglishName) ? extManifest.DefaultEnglishName : "AMIYA",
-                    BadgeDataNo = !string.IsNullOrWhiteSpace(extManifest?.DefaultBadgeDataNo) ? extManifest.DefaultBadgeDataNo : "R001",
-                    FactionText = !string.IsNullOrWhiteSpace(extManifest?.DefaultFactionText) ? extManifest.DefaultFactionText : "RHODES ISLAND",
-                    ColorTop = extManifest?.DefaultColorTop ?? "#dce16a",
-                    ColorBottom = extManifest?.DefaultColorBottom ?? "#5b9028",
-                    As25BottomColorLeft = extManifest?.DefaultBottomColorLeft ?? extManifest?.DefaultColorTop ?? "#dce16a",
-                    As25BottomColorRight = extManifest?.DefaultBottomColorRight ?? extManifest?.DefaultColorBottom ?? "#5b9028"
-                }
-                : new DocumentSnapshot(template.TemplateId);
+        var factory = TemplateDefaults(template, extManifest);
+        if (keepEdits)
+        {
+            // Same ID, new artwork. Refresh the reset targets and invalidate old output
+            // without writing controls, changing the dirty flag or recording an undo step.
+            _factory = ParameterValues(factory);
+            _importCoordinator.OnTemplateSwitched(id);
+            _stageLogos = [];
+            UpdateCardFitSize();
+            UpdatePortraitLabels();
+            if (!_timerArmed) _ = RefreshAsync();
+            return;
+        }
+        var defaults = _savedByTemplate.TryGetValue(id, out var cached) ? cached : factory;
         if (templateChanged)
         {
             _importCoordinator.OnTemplateSwitched(id);
@@ -3606,128 +4078,14 @@ internal sealed class MainWindow : Window
         try
         {
             _templateDefaults = defaults;
-            _name.Text = defaults.EnglishName;
-            _chineseName.Text = id == "ram" && string.IsNullOrEmpty(defaults.ChineseName) ? defaults.CharacterName : defaults.ChineseName;
-            _alter.Text = defaults.AlterSubName;
-            _number.Text = defaults.BadgeDataNo;
-            SelectChoice(_classSelect, defaults.ClassText);
-            _faction.Text = defaults.FactionText;
-            _code.Text = defaults.CodeText;
-            _signature.Text = defaults.CardSignature;
-            _signatureColor.Text = defaults.CardSignatureColor ?? "";
-            _color.Text = defaults.ColorTop;
-            _colorBottom.Text = defaults.ColorBottom;
-            _solidColor.IsChecked = defaults.SolidColorMode;
-            _textScale.Value = defaults.TextScale;
-            _barcodeSync.IsChecked = defaults.BarcodeSyncEnglish;
-            _barcodeCustom.Text = defaults.BarcodeSyncEnglish ? defaults.EnglishName : defaults.BarcodeText;
-            _barcodeRatio.Value = defaults.PassBarcodeRatio;
-            _barcodeStartStop.IsChecked = defaults.PassBarcodeStartStop;
-            _stripTop.Text = defaults.StripColorTop;
-            _stripMid.Text = defaults.StripColorMid;
-            _stripBot.Text = defaults.StripColorBottom;
-            _eliteTopStrip.Text = defaults.EliteTopStripColor;
-            _gradBot.Text = defaults.GradColorBottom;
-            _gradOpacity.Value = defaults.GradOpacity;
-            _pass1BarcodeSyncTheme.IsChecked = defaults.Pass1BarcodeSyncTheme;
-            _pass1BarcodeColor.Text = defaults.Pass1BarcodeColor ?? "#5b9028";
-            _as25Left.Text = defaults.As25BottomColorLeft ?? "#dce16a";
-            _as25Right.Text = defaults.As25BottomColorRight ?? "#5b9028";
-            _backTextScale.Value = defaults.BackTextScale;
-            _backTextX.Text = defaults.BackTextX.ToString("0.##", CultureInfo.InvariantCulture);
-            _backTextY.Text = defaults.BackTextY.ToString("0.##", CultureInfo.InvariantCulture);
-            _backSilSync.IsChecked = defaults.BackSilhouetteSync;
-            _backSilScale.Value = defaults.BackSilhouetteScale;
-            _backSilX.Text = defaults.BackSilhouetteX.ToString("0.##", CultureInfo.InvariantCulture);
-            _backSilY.Text = defaults.BackSilhouetteY.ToString("0.##", CultureInfo.InvariantCulture);
-            _ramCharName.Text = defaults.CharacterName;
-            _ramTop1.Text = defaults.TopLabel1;
-            _ramTop2.Text = defaults.TopLabel2;
-            _ramSideBold.Text = defaults.SideLabelBold;
-            _ramSideLight.Text = defaults.SideLabelLight;
-            _ramCopyright.Text = defaults.CopyrightText;
-            _ramBarTopInk = defaults.BarTopTextColor;
-            _ramBarBotInk = defaults.BarBottomTextColor;
-            _ramLogoColor = defaults.LogoColor;
-            _ramBarcodeColor = defaults.BarcodeColor;
-            _logoMode.SelectedIndex = (int)defaults.LogoMode;
-            _logoText.Text = defaults.LogoText;
-            _logoTint.IsChecked = defaults.LogoTintImage;
-            _logoScale.Value = defaults.LogoScale;
-            _logoX.Text = defaults.LogoX.ToString("0.##", CultureInfo.InvariantCulture);
-            _logoY.Text = defaults.LogoY.ToString("0.##", CultureInfo.InvariantCulture);
-            _logoRot.Text = defaults.LogoRotation.ToString("0.##", CultureInfo.InvariantCulture);
-            _wmText.Text = defaults.WatermarkText;
-            _wmColor.Text = defaults.WatermarkColor;
-            _wmScale.Value = defaults.WatermarkScale;
-            _wmOpacity.Value = defaults.WatermarkOpacity;
-            _wmHatched.IsChecked = defaults.WatermarkHatched;
-            _wmOutline.IsChecked = defaults.WatermarkOutline;
-            _wmMirrored.IsChecked = defaults.WatermarkMirrored;
-            _cardTag.Text = defaults.CardTag;
-            _cardSubClass.Text = defaults.CardSubClass;
-            _zhScale.Value = defaults.ChineseNameScale;
-            _endfieldBgBlend.SelectedItem = defaults.EndfieldBackgroundBlend;
-            _endfieldLogoBlend.SelectedItem = defaults.EndfieldLogoBlend;
-            _badgeTheme.Text = defaults.BadgeThemeColor ?? defaults.ColorTop;
-            _badgeInk.Text = defaults.BadgeInkColor;
-            _badgeNewOp.Text = defaults.BadgeNewOpColor;
-            _badgeLogo.Text = defaults.BadgeLogoColor;
-            _nameplateBg.SelectedItem = Math.Clamp(defaults.NameplateBackground, 1, 3);
-            _npPrimary.Text = defaults.NameplatePrimaryColor;
-            _npSecondary.Text = defaults.NameplateSecondaryColor;
-            _npBackBlock.Text = defaults.NameplateBackBlockColor;
-            _npLine1.Text = defaults.NameplateLine1?.Text ?? "";
-            _npLine2.Text = defaults.NameplateLine2.Text;
-            _npLine1Color.Text = defaults.NameplateLine1?.Color ?? "";
-            _npLine2Color.Text = defaults.NameplateLine2.Color ?? "";
-            _nameplateHasHole = defaults.NameplateHasHole;
-            _promoSettings.SetNameplateHole(_nameplateHasHole, out _);
-            _npHoleBox.IsChecked = defaults.NameplateHasHole;
-            _floppyShutter.Text = defaults.FloppyShutterColor;
-            _floppyFrontSigScale.Value = defaults.FloppyFrontSignature.Scale;
-            _floppyFrontSigX.Text = defaults.FloppyFrontSignature.X.ToString("0.##", CultureInfo.InvariantCulture);
-            _floppyFrontSigY.Text = defaults.FloppyFrontSignature.Y.ToString("0.##", CultureInfo.InvariantCulture);
-            _floppyBackSigScale.Value = defaults.FloppyBackSignature.Scale;
-            _floppyBackSigX.Text = defaults.FloppyBackSignature.X.ToString("0.##", CultureInfo.InvariantCulture);
-            _floppyBackSigY.Text = defaults.FloppyBackSignature.Y.ToString("0.##", CultureInfo.InvariantCulture);
-            _hangtagSkinName.Text = defaults.HangtagSkinName;
-            _hangtagBrand.Text = defaults.HangtagBrand;
-            _hangtagTheme.Text = defaults.HangtagTheme;
-            _hangtagKeywords.Text = defaults.HangtagKeywords;
-            _hangtagBrandTop.IsChecked = defaults.HangtagBrandTop;
-            _hangtagBackInk.Text = defaults.HangtagBackInkColor;
-            _hangtagBackGrad.Text = defaults.HangtagBackGradientBottom;
-            _skinpassBackOp.Value = defaults.SkinpassBackPortraitOpacity;
-            var brandTr = id == "hangtag" ? StageElementPlacement.LogoPlacement(defaults) : defaults.SkinpassFrontBrand;
-            _brandScale.Value = brandTr.Scale <= 0 ? 1 : brandTr.Scale;
-            _brandX.Text = brandTr.X.ToString("0.##", CultureInfo.InvariantCulture);
-            _brandY.Text = brandTr.Y.ToString("0.##", CultureInfo.InvariantCulture);
-            _portraitScale.Value = defaults.PortraitScale;
-            _portraitScaleX = defaults.PortraitScaleX <= 0 ? 1f : defaults.PortraitScaleX;
-            _portraitScaleY = defaults.PortraitScaleY <= 0 ? 1f : defaults.PortraitScaleY;
-            _portraitX.Text = defaults.PortraitX.ToString("0.##", CultureInfo.InvariantCulture);
-            _portraitY.Text = defaults.PortraitY.ToString("0.##", CultureInfo.InvariantCulture);
-            _portraitRotSlider.Value = Math.Clamp(defaults.PortraitRotationDeg, -180, 180);
-            _portraitFlipH = defaults.PortraitFlipH;
-            _portraitFlipV = defaults.PortraitFlipV;
-            UpdateFlipButtonsStyle();
-            _alphaLevels.IsChecked = defaults.PortraitAlphaLevelsEnabled;
-            _alphaParamsBox.IsVisible = defaults.PortraitAlphaLevelsEnabled;
-            _alphaBlack.Value = defaults.PortraitAlphaBlack;
-            _alphaWhite.Value = defaults.PortraitAlphaWhite;
-            _alphaGamma.Value = defaults.PortraitAlphaGamma;
-            _backImgScale.Value = defaults.BackImageScale;
-            _backImgX.Text = defaults.BackImageX.ToString("0.##", CultureInfo.InvariantCulture);
-            _backImgY.Text = defaults.BackImageY.ToString("0.##", CultureInfo.InvariantCulture);
-            _backImgOpacity.Value = defaults.BackImageOpacity;
+            LoadParameters(defaults, factory);
             _portraitMask = defaults.PortraitRevision == _portraitAssetRev ? defaults.PortraitMask : null;
-            SelectChoice(_brandSelect, defaults.OutfitBrand);
-            SelectChoice(_factionSelect, defaults.CardFactionLogo);
+            _portraitCrop = defaults.PortraitRevision == _portraitAssetRev ? defaults.PortraitCrop : null;
         }
         finally { _suppressSchedule = false; }
         UpdateBinaryPillsStyle();
         UpdatePortraitLabels();
+        RecordComposition(reset: true);
         Schedule();
     }
 
@@ -3745,8 +4103,8 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// Non-resetting 50ms coalesced scheduling so rapid typing updates the canvas live
-    /// without starving behind continuous keystrokes or flashing export buttons.
+    /// Text edits share a non-resetting timer. A live layered transform already updates
+    /// the canvas synchronously, so only that path can defer the final raster pass.
     /// </summary>
     private void Schedule() => SchedulePreview(portraitTransform: false, backTransform: false);
 
@@ -3757,10 +4115,12 @@ internal sealed class MainWindow : Window
     private void SchedulePreview(bool portraitTransform, bool backTransform)
     {
         if (_closed || _suppressSchedule) return;
+        if (_proof.IsVisible) ToggleProof();
+        RecordComposition();
         if (portraitTransform)
         {
             SyncOverlay(force: true);
-            if (_portraitProxyBmp is not null) ShowLiveDragGhost();
+            if (_portraitProxyBmp is not null && !_frontStage.IsLiveDragActive) ShowLiveDragGhost();
             _backDragLayersCurrent = false;
             HideLiveBackDragGhost();
             if (HasBackImage)
@@ -3772,7 +4132,7 @@ internal sealed class MainWindow : Window
         else if (backTransform)
         {
             SyncOverlay(force: true);
-            if (_backProxyBmp is not null && HasBackImage) ShowLiveBackDragGhost();
+            if (_backProxyBmp is not null && HasBackImage && !_backStage.IsLiveDragActive) ShowLiveBackDragGhost();
         }
         else
         {
@@ -3800,8 +4160,14 @@ internal sealed class MainWindow : Window
             }
         }
         _revision++;
+        MarkEdited();
         _exportGuard.OnDocumentEdited(_revision);
-        if (_timerArmed || _busy) return;
+        bool live = _activeTab == PreviewTab.Cards && !IsTransformGesture &&
+            ((portraitTransform && _face != CanvasFace.Back && _dragLayersCurrent && _frontStage.IsLiveDragActive)
+            || (backTransform && _face != CanvasFace.Front && _backDragLayersCurrent && _backStage.IsLiveDragActive));
+        if (!live && (_timerArmed || _busy)) return;
+        if (live) _delay.Stop();
+        _delay.Interval = TimeSpan.FromMilliseconds(live ? 40 : 16);
         _timerArmed = true;
         _delay.Start();
     }
@@ -3809,6 +4175,8 @@ internal sealed class MainWindow : Window
     private void ScheduleImmediate()
     {
         if (_closed || _suppressSchedule) return;
+        if (_proof.IsVisible) ToggleProof();
+        RecordComposition();
         _revision++;
         _exportGuard.OnDocumentEdited(_revision);
         _timerArmed = false;
@@ -3819,7 +4187,7 @@ internal sealed class MainWindow : Window
 
     private DocumentSnapshot BuildSnapshot(TemplateDefinition template, bool forExport = false, PromoSettingsSnapshot? promoSettings = null)
     {
-        static float F(TextBox b, float fallback = 0f) => float.TryParse(b.Text, out float v) && float.IsFinite(v) ? v : fallback;
+        float F(TextBox b, float fallback = 0f) => StageOffset(b, fallback);
         string brandVal = (_brandSelect.SelectedItem as ChoiceOption)?.Value ?? "brand-14";
         string facVal = (_factionSelect.SelectedItem as ChoiceOption)?.Value ?? "rhodes-default";
         string classVal = (_classSelect.SelectedItem as ChoiceOption)?.Value ?? "MEDIC";
@@ -3923,6 +4291,7 @@ internal sealed class MainWindow : Window
             FloppyBackSignature = new ImagePlacement(F(_floppyBackSigX), F(_floppyBackSigY), (float)_floppyBackSigScale.Value),
             PortraitAsset = _portraitMedia,
             PortraitFilePath = _portraitFilePath,
+            ExpectedPortraitToken = _portraitToken,
             PortraitRevision = _portraitAssetRev,
             PortraitCanvasAligned = _canvasAlignedPortraitRevision == _portraitAssetRev,
             PortraitMaxDecodeEdge = forExport ? 0 : 2560,
@@ -3930,6 +4299,7 @@ internal sealed class MainWindow : Window
             BackImageAsset = _backImgMedia,
             CustomLogoAsset = _customLogoMedia,
             PortraitMask = _portraitMask,
+            PortraitCrop = _portraitCrop,
             PortraitScale = (float)_portraitScale.Value,
             PortraitScaleX = _portraitScaleX,
             PortraitScaleY = _portraitScaleY,
@@ -3946,6 +4316,7 @@ internal sealed class MainWindow : Window
             BackImageX = F(_backImgX),
             BackImageY = F(_backImgY),
             BackImageOpacity = (float)_backImgOpacity.Value,
+            PromoLayout = promoSnap.Layout,
             PromoBgColor = promoSnap.BgColor,
             Pass2BgOpacity = promoSnap.Pass2BgOpacity
         };
@@ -3980,11 +4351,16 @@ internal sealed class MainWindow : Window
         bool needFull = _activeTab is PreviewTab.Promo or PreviewTab.Acrylic3D or PreviewTab.Layers;
         var extPkg = template.Id.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) ? _akmtStore.TryGet(template.Id) : null;
         var snapshot = BuildSnapshot(template, forExport: needFull);
+        // Only intermediate fallback frames use the on-screen card resolution.
+        // Release/capture loss advances the revision and requests the normal preview.
+        int previewEdge = 1280;
+        if (!needFull && IsTransformGesture && _dragMoved && _overlay.TransformCardRect is { Width: > 1, Height: > 1 } card)
+            previewEdge = (int)Math.Clamp(Math.Ceiling(Math.Max(card.Width, card.Height) * RenderScaling), 768, 1280);
         try
         {
             var result = await Task.Run(() => needFull
                 ? _renderer.Render(snapshot, _assets, extPkg, _library)
-                : _renderer.RenderPreview(snapshot, _assets, extPkg, _library, maxPreviewEdge: 1280));
+                : _renderer.RenderPreview(snapshot, _assets, extPkg, _library, maxPreviewEdge: previewEdge));
             if (_closed) return;
             // In-flight frames from the current drag keep the artwork moving while newer edits queue.
             bool currentDragFrame = IsTransformGesture && _dragMoved && revision > _dragStartRevision;
@@ -3992,26 +4368,26 @@ internal sealed class MainWindow : Window
                 return;
 
             bool fullQuality = needFull || result.Layers.Count > 0;
-            if (!_exportGuard.TryAcceptRenderSuccess(template.Id, revision, fullQuality, result.PortraitSourceStamp))
+            if (!_exportGuard.TryAcceptRenderSuccess(template.Id, revision, fullQuality, result.PortraitSourceStamp,
+                    renderedForExport: needFull && snapshot.PortraitMaxDecodeEdge == 0))
                 return;
 
+            if (_activeCutoutView is { } editing) _ = RefreshReferenceAsync(editing, snapshot, revision);
             HidePreviewErrorBanner();
             _stageLogos = result.StageLogos;
             if (_stageSelection == StageSelection.Logo && GetLogoGeometry(_logoOnBack) is null)
                 _stageSelection = StageSelection.None;
-            UpdateModePillsStyle();
+            if (_proof.IsVisible) ToggleProof();
             WriteOrReplaceStageBitmap(ref _bitmap, result.Preview, _frontStage);
             if (result.BackPreview is { } back)
             {
                 WriteOrReplaceStageBitmap(ref _backBitmap, back, _backStage);
-                _backFrame.IsVisible = true;
             }
             else
             {
                 var oldBack = _backBitmap;
                 _backBitmap = null;
                 _backStage.SetBaseBitmap(null);
-                _backFrame.IsVisible = false;
                 oldBack?.Dispose();
             }
             if (_activeHandle == TransformHandle.None && revision == _revision)
@@ -4019,9 +4395,16 @@ internal sealed class MainWindow : Window
                 HideLiveDragGhost();
                 HideLiveBackDragGhost();
             }
-            UpdateCardFitSize();
+            ApplyFaces();
             SyncOverlay(force: true);
 
+            // Retain only the current document's full-resolution surfaces across tab changes.
+            if (_result is { Layers.Count: > 0 } && !ReferenceEquals(_result, result))
+            {
+                if (_activeTab != PreviewTab.Promo) _promoView.InvalidateResult();
+                if (_activeTab != PreviewTab.Acrylic3D) _acrylic3DView.InvalidateResult();
+                if (_activeTab != PreviewTab.Layers) _layersView.InvalidateResult();
+            }
             _result = result;
             _renderedRevision = revision;
             if (fullQuality)
@@ -4060,6 +4443,7 @@ internal sealed class MainWindow : Window
                 string msg = baseEx.Message;
                 if (_exportGuard.TryAcceptRenderFailure(template.Id, revision, msg))
                 {
+                    if (_proof.IsVisible) ToggleProof();
                     HideLiveDragGhost();
                     HideLiveBackDragGhost();
                     _png.IsEnabled = _psd.IsEnabled = _exportBoth.IsEnabled = false;
@@ -4076,100 +4460,87 @@ internal sealed class MainWindow : Window
         {
             _busy = false;
             if (_closed) _renderer.Dispose();
-            else if (revision != _revision)
+            else if (revision != _revision && !_timerArmed)
             {
                 _ = RefreshAsync();
             }
         }
     }
 
+    // These private MemoryStreams have zero origin and are never reused after encoding.
+    // Keep only the written range, excluding any unused capacity from validation and output.
+    private static ReadOnlyMemory<byte> EncodedBytes(MemoryStream stream) =>
+        stream.GetBuffer().AsMemory(0, checked((int)stream.Length));
+
     private async Task HandleDroppedFileAsync(string path, SlotImportTicket? preReservedTicket = null)
     {
         string ext = Path.GetExtension(path).ToLowerInvariant();
+        if (ext == ".tfproj") { await OpenProjectAsync(path); return; }
         if (ext is ".akmt" or ".zip")
         {
-            if (_activeTab == PreviewTab.Cutout && !await ConfirmLeaveCutoutAsync())
-                return;
-            try
-            {
-                var pkg = _akmtStore.ImportPackage(path, _paths);
-                _savedByTemplate.Remove(pkg.Id);
-                ReloadTemplateList(pkg.Id);
-                ApplyTemplateDefaults();
-                string pkgName = pkg.Manifest.Name;
-                SetStatus(en => I18n.T(en, $"已导入外部模板：{pkgName}", $"Imported template: {pkgName}"));
-            }
-            catch (Exception ex)
-            {
-                string msg = ex.Message;
-                SetStatus(en => I18n.T(en, $"导入模板失败：{msg}", $"Template import failed: {msg}"));
-            }
+            await ImportTemplateAsync(path);
+            return;
+        }
+        if (!CutoutStudioView.IsSupported(path)) return;
+        if (_activeTab == PreviewTab.Cutout)
+        {
+            if (_activeCutoutView is { } view) await view.LoadPathAsync(path);
             return;
         }
         if (ext == ".psd")
         {
-            var ticket = preReservedTicket ?? _importCoordinator.BeginRequest(ImportSlotKind.FrontPortrait);
-            if (_activeTab == PreviewTab.Cutout)
-            {
-                if (!await ConfirmLeaveCutoutAsync()) return;
-                if (_closed || !_importCoordinator.IsRequestCurrent(ticket)) return;
-                SwitchTabCore(PreviewTab.Cards);
-            }
-            await LoadPsdPortraitAsync(path, ticket);
+            await LoadPsdPortraitAsync(path, preReservedTicket);
             return;
         }
-        if (ext is ".png" or ".jpg" or ".jpeg" or ".webp")
+        var ticket = preReservedTicket ?? _importCoordinator.BeginRequest(ImportSlotKind.FrontPortrait);
+        try
         {
-            var ticket = preReservedTicket ?? _importCoordinator.BeginRequest(ImportSlotKind.FrontPortrait);
-            if (_activeTab == PreviewTab.Cutout)
+            int natW = 0, natH = 0;
+            string? token = null;
+            var original = ImmutableMediaBytes.Empty;
+            await Task.Run(() =>
             {
-                if (!await ConfirmLeaveCutoutAsync()) return;
-                if (_closed || !_importCoordinator.IsRequestCurrent(ticket)) return;
-                SwitchTabCore(PreviewTab.Cards);
-            }
-            try
-            {
-                int natW = 0, natH = 0;
-                await Task.Run(() =>
+                var (fs, stamp) = PortraitSourceValidator.OpenAndStampReadableFile(path, true);
+                using (fs)
                 {
-                    var (fs, _) = PortraitSourceValidator.OpenAndStampReadableFile(path);
-                    using (fs)
-                    {
-                        using var probe = global::SkiaSharp.SKCodec.Create(fs);
-                        if (probe is null || probe.Info.Width <= 0 || probe.Info.Height <= 0)
-                            throw new InvalidDataException("Image header could not be decoded.");
-                        natW = probe.Info.Width;
-                        natH = probe.Info.Height;
-                    }
-                });
-                if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || _activeTab == PreviewTab.Cutout) return;
-
-                // Commit only after full probe succeeds so failed imports never wipe the active portrait!
-                _importCoordinator.CommitFrontChange();
-                _portraitAssetRev++;
-                _portraitMedia = ImmutableMediaBytes.Empty;
-                _portraitFilePath = path;
-                _portraitNatW = natW;
-                _portraitNatH = natH;
-                _portraitMask = null;
-                _stageSelection = StageSelection.FrontPortrait;
-                ClearPortraitProxy();
-                ClearDragLayers();
-                ClearBackDragLayers();
-                string fn = Path.GetFileName(path);
-                UpdateModePillsStyle();
-                UpdatePortraitLabels();
-                SyncOverlay();
-                SetStatus(en => I18n.T(en, $"已加载立绘：{fn}（{natW}×{natH}）", $"Loaded portrait: {fn} ({natW}×{natH})"));
-                Schedule();
-            }
-            catch (Exception ex)
-            {
-                if (!_closed && _importCoordinator.IsRequestCurrent(ticket) && _activeTab != PreviewTab.Cutout)
-                {
-                    string msg = ex.GetBaseException().Message;
-                    SetStatus(en => I18n.T(en, $"立绘导入失败：{msg}", $"Portrait import failed: {msg}"));
+                    token = stamp.ContentToken;
+                    original = ImmutableMediaBytes.FromStream(fs);
+                    (natW, natH) = ProjectMediaValidator.ValidateRaster(original);
                 }
+            });
+            if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || _activeTab == PreviewTab.Cutout) return;
+
+            // Commit only after full probe succeeds so failed imports never wipe the active portrait!
+            _importCoordinator.CommitFrontChange();
+            NextPortraitRevision();
+            _portraitMedia = ImmutableMediaBytes.Empty;
+            _portraitFilePath = path;
+            ProtectPath(path);
+            _portraitToken = token;
+            _linkedOriginal = original;
+            _portraitNatW = natW;
+            _portraitNatH = natH;
+            _portraitMask = null;
+            _portraitCrop = null;
+            if (_face == CanvasFace.Back) { _face = CanvasFace.Front; ApplyFaces(); }
+            _stageSelection = StageSelection.FrontPortrait;
+            ClearPortraitProxy();
+            ClearDragLayers();
+            ClearBackDragLayers();
+            string fn = Path.GetFileName(path);
+            RememberAsset(path, ImportSlotKind.FrontPortrait, original);
+            UpdateModePillsStyle();
+            UpdatePortraitLabels();
+            SyncOverlay();
+            SetStatus(en => I18n.T(en, $"已加载立绘：{fn}（{natW}×{natH}）", $"Loaded portrait: {fn} ({natW}×{natH})"));
+            Schedule();
+        }
+        catch (Exception ex)
+        {
+            if (!_closed && _importCoordinator.IsRequestCurrent(ticket) && _activeTab != PreviewTab.Cutout)
+            {
+                string msg = ex.GetBaseException().Message;
+                SetStatus(en => I18n.T(en, $"立绘导入失败：{msg}", $"Portrait import failed: {msg}"));
             }
         }
     }
@@ -4208,6 +4579,16 @@ internal sealed class MainWindow : Window
         string ext = Path.GetExtension(path).ToLowerInvariant();
         if (ext == ".psd")
         {
+            if (_activeTab == PreviewTab.Cutout)
+            {
+                if (await ShowChoiceDialogAsync(I18n.T(_english, "导入 PSD 背景", "Import PSD Background"),
+                        I18n.T(_english, "工作台内仅可导入合并背景。要分离正面与背景，请先返回主画布。",
+                            "Only a flattened background can be imported here. Return to the canvas to split the PSD."),
+                        I18n.T(_english, "仅替换背景", "Replace Background Only"), null,
+                        I18n.T(_english, "取消", "Cancel"), defaultCancel: true) == 0 && !_closed && _importCoordinator.IsRequestCurrent(ticket))
+                    await LoadFlattenedPsdBackgroundAsync(path, templateId, ticket);
+                return;
+            }
             // Item 17: When a front portrait already exists, explicitly let user choose BG-only vs Split Front+BG vs Cancel!
             if (HasActivePortrait)
             {
@@ -4228,12 +4609,7 @@ internal sealed class MainWindow : Window
             // Item 16: Before splitting PSD into Front+BG, verify NO newer front portrait committed while picker/dialog waited!
             if (_closed || !_importCoordinator.CanCommitBackgroundPsdSplit(ticket))
                 return;
-            if (_activeTab == PreviewTab.Cutout)
-            {
-                if (!await ConfirmLeaveCutoutAsync()) return;
-                if (_closed || !_importCoordinator.CanCommitBackgroundPsdSplit(ticket)) return;
-                SwitchTabCore(PreviewTab.Cards);
-            }
+            if (_activeTab == PreviewTab.Cutout) return;
             var frontTicket = _importCoordinator.BeginRequest(ImportSlotKind.FrontPortrait);
             await LoadPsdPortraitAsync(path, frontTicket, ticket);
             return;
@@ -4245,16 +4621,15 @@ internal sealed class MainWindow : Window
                 var media = await Task.Run(() =>
                 {
                     var loaded = ImmutableMediaBytes.FromFile(path);
-                    using var ms = loaded.OpenReadStream();
-                    using var codec = SkiaSharp.SKCodec.Create(ms);
-                    if (codec is null || codec.Info.Width <= 0 || codec.Info.Height <= 0)
-                        throw new InvalidDataException("Invalid background image.");
+                    ProjectMediaValidator.ValidateRaster(loaded);
                     return loaded;
                 });
                 if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || !string.Equals(_selectedTemplate?.Id, templateId, StringComparison.OrdinalIgnoreCase))
                     return;
+                ProtectPath(path);
                 _bgMedia = media;
                 _bgFileName = Path.GetFileName(path);
+                RememberAsset(path, ImportSlotKind.Background, media);
                 ClearDragLayers();
                 UpdatePortraitLabels();
                 SetStatus(en => I18n.T(en, $"已加载拱形窗背景：{_bgFileName}", $"Loaded arch background: {_bgFileName}"));
@@ -4286,8 +4661,10 @@ internal sealed class MainWindow : Window
             });
             if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || !string.Equals(_selectedTemplate?.Id, templateId, StringComparison.OrdinalIgnoreCase))
                 return;
+            ProtectPath(path);
             _bgMedia = media;
             _bgFileName = Path.GetFileName(path);
+            RememberAsset(path, ImportSlotKind.Background, media);
             ClearDragLayers();
             UpdatePortraitLabels();
             SetStatus(en => I18n.T(en, $"已仅替换背景图：{_bgFileName}（已保留当前正面立绘）", $"Replaced background only: {_bgFileName} (front preserved)"));
@@ -4304,6 +4681,11 @@ internal sealed class MainWindow : Window
 
     private async Task PickPortraitOrPsdAsync()
     {
+        if (_activeTab == PreviewTab.Cutout)
+        {
+            if (_activeCutoutView is { } view) await view.PickAsync();
+            return;
+        }
         // BeginRequest only advances async request sequence, NOT CommittedFrontVersion — so pressing Esc
         // to cancel this picker never invalidates an active Cutout Studio session or draft (Item 01 / 19).
         var ticket = _importCoordinator.BeginRequest(ImportSlotKind.FrontPortrait);
@@ -4313,9 +4695,9 @@ internal sealed class MainWindow : Window
             {
                 Title = I18n.ImportPortrait(_english),
                 AllowMultiple = false,
-                FileTypeFilter = [new FilePickerFileType("Image / PSD") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.psd"] }]
+                FileTypeFilter = [new FilePickerFileType("Image / PSD") { Patterns = CutoutStudioView.ImagePatterns }]
             });
-            if (_closed || !_importCoordinator.IsRequestCurrent(ticket)) return;
+            if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || _activeTab == PreviewTab.Cutout) return;
             var path = files.FirstOrDefault()?.TryGetLocalPath();
             if (!string.IsNullOrWhiteSpace(path)) await HandleDroppedFileAsync(path, ticket);
         }
@@ -4330,37 +4712,48 @@ internal sealed class MainWindow : Window
     }
 
     private async Task PickImageAsync(ImportSlotKind slot, Action<ImmutableMediaBytes, string> assign, Func<bool, string> title, Func<bool, string, string> status,
-        bool allowSvg = false)
+        bool allowSvg = false, string? sourcePath = null)
     {
         var templateId = _selectedTemplate?.Id;
         var ticket = _importCoordinator.BeginRequest(slot);
         try
         {
-            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            var path = sourcePath;
+            if (path == null)
             {
-                Title = title(_english),
-                AllowMultiple = false,
-                FileTypeFilter = [new FilePickerFileType("Image") { Patterns = allowSvg
-                    ? ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.svg"] : ["*.png", "*.jpg", "*.jpeg", "*.webp"] }]
-            });
-            if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || templateId != _selectedTemplate?.Id) return;
-            var path = files.FirstOrDefault()?.TryGetLocalPath();
-            if (string.IsNullOrWhiteSpace(path)) return;
+                var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+                {
+                    Title = title(_english),
+                    AllowMultiple = false,
+                    FileTypeFilter = [new FilePickerFileType("Image") { Patterns = allowSvg
+                        ? ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.svg"] : ["*.png", "*.jpg", "*.jpeg", "*.webp"] }]
+                });
+                if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || templateId != _selectedTemplate?.Id) return;
+                path = files.FirstOrDefault()?.TryGetLocalPath();
+                if (string.IsNullOrWhiteSpace(path)) return;
+            }
             var media = await Task.Run(() =>
             {
                 var loaded = ImmutableMediaBytes.FromFile(path);
                 if (!allowSvg || !path.EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
                 {
-                    using var ms = loaded.OpenReadStream();
-                    using var codec = SkiaSharp.SKCodec.Create(ms);
-                    if (codec is null || codec.Info.Width <= 0 || codec.Info.Height <= 0)
-                        throw new InvalidDataException("Invalid image file.");
+                    ProjectMediaValidator.ValidateRaster(loaded);
+                }
+                else
+                {
+                    // A recent SVG may have changed on disk since it was last imported.
+                    using var stream = loaded.OpenReadStream();
+                    using var svg = new Svg.Skia.SKSvg();
+                    if (svg.Load(stream) is not { CullRect.IsEmpty: false })
+                        throw new InvalidDataException("Invalid SVG file.");
                 }
                 return loaded;
             });
             if (_closed || !_importCoordinator.IsRequestCurrent(ticket) || templateId != _selectedTemplate?.Id) return;
             string fn = Path.GetFileName(path);
+            ProtectPath(path);
             assign(media, fn);
+            RememberAsset(path, slot, media);
             UpdatePortraitLabels();
             SetStatus(en => status(en, fn));
             Schedule();
@@ -4431,18 +4824,23 @@ internal sealed class MainWindow : Window
 
             // Commit atomically ONLY after decode + encode succeed!
             _importCoordinator.CommitFrontChange();
+            ProtectPath(path);
+            ForgetLink();
             _portraitMask = null;
+            _portraitCrop = null;
             _portraitMedia = encoded.Portrait;
             _portraitFilePath = null;
-            _portraitAssetRev++;
+            NextPortraitRevision();
             _portraitNatW = encoded.NatW;
             _portraitNatH = encoded.NatH;
+            if (!encoded.Portrait.IsEmpty) RememberAsset(path, ImportSlotKind.FrontPortrait, encoded.Portrait);
             if (_importCoordinator.IsRequestCurrent(bgTicket))
             {
                 _bgMedia = encoded.Background;
                 _bgFileName = !encoded.Background.IsEmpty ? Path.GetFileName(path) : null;
             }
             if (!encoded.Portrait.IsEmpty)
+                if (_face == CanvasFace.Back) { _face = CanvasFace.Front; ApplyFaces(); }
                 _stageSelection = StageSelection.FrontPortrait;
             ClearPortraitProxy();
             ClearDragLayers();
@@ -4483,6 +4881,73 @@ internal sealed class MainWindow : Window
         }
     }
 
+    private async Task ImportTemplateAsync(string path)
+    {
+        if (_closed || LayoutBusy) return;
+        try
+        {
+            var plan = _akmtStore.PrepareImport(path);
+            var previous = plan.Previous;
+            var candidate = plan.Candidate;
+            if (plan.Identical && previous is { IsInstalled: true })
+            {
+                _akmtStore.CommitImport(plan, _paths);
+                SetStatus(en => I18n.T(en, $"相同模板已安装，当前编辑已保留：{previous.Manifest.Name}",
+                    $"Identical template installed. Edits kept: {previous.Manifest.Name}"));
+                return;
+            }
+
+            var selected = _selectedTemplate;
+            bool active = previous != null && string.Equals(selected?.Id, previous.Id, StringComparison.OrdinalIgnoreCase);
+            int index = _templateItems.FindIndex(t => t.Id == previous?.Id);
+            if (previous != null && index < 0) throw new InvalidOperationException("Template list changed.");
+            if (plan.RequiresConfirmation)
+            {
+                string backup = previous!.IsInstalled
+                    ? PT("旧版将备份到用户数据目录的 template-backups，可重新导入。",
+                        "The old version will be saved in template-backups under user data for reimport.")
+                    : PT("原本地模板文件将保留。", "The original local file will be kept.");
+                int answer = await ShowChoiceDialogAsync(PT("更新同 ID 的模板？", "Update template with the same ID?"),
+                    PT($"“{previous.Manifest.Name}”与“{candidate.Manifest.Name}”的 ID 相同（{previous.Id}），内容不同。更新会影响使用它的工程，画布和图层可能变化。保留参数、素材和当前编辑历史。{backup}",
+                        $"“{previous.Manifest.Name}” and “{candidate.Manifest.Name}” share ID {previous.Id} but differ in content. Projects using this template may change in size or layout. Parameters, images and current edit history will be kept. {backup}"),
+                    PT("更新并保留编辑", "Update and keep edits"), null, PT("取消", "Cancel"), defaultCancel: true);
+                if (answer != 0) return;
+            }
+            // Updating an inactive template never leaves the current document or its draft.
+            if ((previous == null || active && !plan.Identical) && !await ConfirmLeaveCutoutAsync()) return;
+            if (_closed || LayoutBusy || !ReferenceEquals(selected, _selectedTemplate)) return;
+            var pkg = _akmtStore.CommitImport(plan, _paths, confirmReplacement: plan.RequiresConfirmation);
+            if (previous == null)
+            {
+                ReloadTemplateList(pkg.Id);
+                ApplyTemplateDefaults();
+            }
+            else if (plan.Identical)
+            {
+                // Installing a local package changes only its origin, even in Cutout Studio.
+                if (active) _removeAkmtBtn.IsVisible = true;
+                RebuildTemplatePills();
+            }
+            else
+            {
+                // Retain unrelated definitions by reference, including any in-flight render.
+                var definition = pkg.ToDefinition();
+                _templateItems[index] = definition;
+                _styleCache.Remove(pkg.Id);
+                if (active) _selectedTemplate = definition;
+                RebuildTemplatePills();
+                UpdateDirText();
+                if (active) ApplyTemplate(keepEdits: true);
+            }
+            SetStatus(en => I18n.T(en, $"已导入外部模板：{pkg.Manifest.Name}", $"Imported template: {pkg.Manifest.Name}"));
+        }
+        catch (Exception ex)
+        {
+            string msg = ex.Message;
+            SetStatus(en => I18n.T(en, $"导入模板失败：{msg}", $"Template import failed: {msg}"));
+        }
+    }
+
     private async Task ImportAkmtAsync()
     {
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
@@ -4495,21 +4960,39 @@ internal sealed class MainWindow : Window
         if (!string.IsNullOrWhiteSpace(path)) await HandleDroppedFileAsync(path);
     }
 
-    private void RemoveSelectedAkmt()
+    private async Task RemoveSelectedAkmtAsync()
     {
-        if (_selectedTemplate is not { } template) return;
-        if (_akmtStore.RemoveInstalled(template.Id))
+        if (_selectedTemplate is not { } template || _akmtStore.TryGet(template.Id) is not { IsInstalled: true } package) return;
+        string file = Path.GetFileName(package.SourcePath);
+        var choice = await ShowChoiceDialogAsync(
+            I18n.T(_english, "移除外部模板", "Remove External Template"),
+            I18n.T(_english, $"要移除「{template.ChineseName}」吗？将删除已安装的副本（{file}）和当前模板设置。需要重新导入才能再次使用。",
+                $"Remove “{template.EnglishName}”? This deletes the installed copy ({file}) and its settings. Import it again to use it."),
+            I18n.T(_english, "确认移除", "Remove"), null, I18n.T(_english, "取消", "Cancel"), defaultCancel: true);
+        if (choice != 0 || !await ConfirmLeaveCutoutAsync() || _closed || _selectedTemplate?.Id != template.Id ||
+            !ReferenceEquals(package, _akmtStore.TryGet(template.Id))) return;
+        try
         {
+            if (!_akmtStore.RemoveInstalled(template.Id))
+            {
+                SetStatus(en => I18n.T(en, "模板已变化，未移除", "Template changed. Nothing removed."));
+                return;
+            }
             _savedByTemplate.Remove(template.Id);
+            _browse.RemoveTemplate(template.Id);
             ReloadTemplateList(null);
             ApplyTemplateDefaults();
-            SetStatus(en => I18n.T(en, $"已删除外部模板：{template.ChineseName}", $"Removed external template: {template.EnglishName}"));
+            SetStatus(en => I18n.T(en, $"已移除外部模板：{template.ChineseName}", $"Removed external template: {template.EnglishName}"));
+        }
+        catch (Exception ex)
+        {
+            SetStatus(en => I18n.T(en, $"移除模板失败：{ex.Message}", $"Could not remove template: {ex.Message}"));
         }
     }
 
     private async Task OpenLibraryAsync()
     {
-        var win = new CustomLibraryWindow(_library, _english);
+        var win = new CustomLibraryWindow(_library, _english, _theme);
         await win.ShowDialog(this);
         if (win.Changed)
         {
@@ -4538,14 +5021,16 @@ internal sealed class MainWindow : Window
             _promoBgColor = promoSnap.BgColor;
             _pass2BgOpacity = promoSnap.Pass2BgOpacity;
             File.WriteAllText(PrefsPath, JsonSerializer.Serialize(new UiPrefs(_english, id, promoSnap.BgColor, _nameplateHasHole,
-                promoSnap.Pass2BgOpacity, _lightTheme, _logoPlacements)));
+                promoSnap.Pass2BgOpacity, _theme.IsLight, _logoPlacements, _snapping, _recentProjects.ToArray(), _layout, _canvasPrefs,
+                _recentColors.ToArray(), _favoriteColors.ToArray(), _browse.Favorites.ToArray(),
+                _browse.Recent.ToArray(), _browse.Assets.ToArray(), _outputOptions, promoSnap.Layout, _acrylic3DView.Bookmark, _theme.IsIndustrial)));
         }
         catch { }
 
-        static float ReadOffset(TextBox box) => float.TryParse(box.Text, out float value) && float.IsFinite(value) ? value : 0;
+        float ReadOffset(TextBox box) => StageOffset(box);
     }
 
-    private void ScheduleLogoPreferences()
+    private void QueuePreferences()
     {
         if (_closed || _suppressSchedule) return;
         _prefsDelay.Stop();
@@ -4560,20 +5045,49 @@ internal sealed class MainWindow : Window
 
     private async Task<bool> RelocatePortraitSourceAsync()
     {
+        if (_activeTab == PreviewTab.Cutout) return false;
+        var revision = _portraitAssetRev;
+        var token = _portraitToken;
+        var ticket = _importCoordinator.BeginRequest(ImportSlotKind.FrontPortrait);
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = I18n.T(_english, "重新定位原图文件", "Relocate Missing Portrait Source"),
             AllowMultiple = false,
-            FileTypeFilter = [new FilePickerFileType("Image") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp"] }]
+            FileTypeFilter = [new FilePickerFileType("Image") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp"] }]
         });
         string? newPath = files.FirstOrDefault()?.TryGetLocalPath();
-        if (string.IsNullOrWhiteSpace(newPath)) return false;
-        await HandleDroppedFileAsync(newPath);
-        return string.Equals(_portraitFilePath, newPath, StringComparison.OrdinalIgnoreCase);
+        if (_closed || _activeTab == PreviewTab.Cutout || string.IsNullOrWhiteSpace(newPath)) return false;
+        try
+        {
+            var stamp = await Task.Run(() => PortraitSourceValidator.ProbeReadableFile(newPath, true));
+            if (_closed || _activeTab == PreviewTab.Cutout || _portraitAssetRev != revision ||
+                !_importCoordinator.IsRequestCurrent(ticket) || token == null) return false;
+            PortraitSourceValidator.CheckContent(newPath, token, stamp);
+            ProtectPath(newPath);
+            _portraitFilePath = newPath;
+            _importCoordinator.CommitFrontChange();
+            _compositionHistory.Map(c => c.Media.Token == token ? c with { Media = c.Media with { Path = newPath } } : c);
+            ClearPortraitProxy();
+            ClearDragLayers();
+            UpdatePortraitLabels();
+            ScheduleImmediate();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            SetStatus(en => I18n.T(en, $"定位失败，已保留编辑内容。{ex.Message}", $"Relocation failed. Edits preserved. {ex.Message}"));
+            return false;
+        }
     }
 
     private async Task<bool> HandlePortraitSourceErrorForExportAsync(PortraitSourceException ex)
     {
+        if (_activeTab == PreviewTab.Cutout)
+        {
+            SetStatus(en => I18n.T(en, "主画布原图不可用。请先返回主画布重新定位或移除立绘。",
+                "Source unavailable. Return to the canvas to relocate or remove the portrait."));
+            return false;
+        }
         int choice = await ShowChoiceDialogAsync(
             I18n.T(_english, "原图素材不可用，已阻止导出", "Portrait Source Unavailable — Export Blocked"),
             I18n.T(_english,
@@ -4584,12 +5098,34 @@ internal sealed class MainWindow : Window
             I18n.T(_english, "取消导出", "Cancel"));
         if (choice == 0)
             return await RelocatePortraitSourceAsync();
-        if (choice == 1)
+        return choice == 1 && await ClearFrontPortraitAsync(confirmed: true);
+    }
+
+    private async Task<bool> ConfirmCutoutOutputAsync(bool config)
+    {
+        if (_activeTab != PreviewTab.Cutout) return true;
+        if (_activeCutoutView is not { IsBusy: false } view || _leavingCutoutPromptActive)
         {
-            await ClearFrontPortraitAsync();
-            return true;
+            SetStatus(en => I18n.T(en, "请等待工作台操作完成后再试", "Wait for Cutout Studio to finish and retry."));
+            return false;
         }
-        return false;
+        if (!view.HasUnsavedChanges) return true;
+        _leavingCutoutPromptActive = true;
+        try
+        {
+            var choice = await ShowChoiceDialogAsync(
+                I18n.T(_english, "有尚未应用的抠图更改", "Unapplied Cutout Edits"),
+                I18n.T(_english, "使用主画布将忽略本次草稿并保留工作台。应用草稿会返回主画布，之后取消文件保存也不会撤销应用。",
+                    "Using the main canvas keeps the draft open and excludes its changes. Applying returns to the canvas even if you cancel the file picker.")
+                    + (view.HasOriginalDraft ? I18n.T(_english, "应用新图会释放原草稿。", " Applying the new portrait releases the original draft.") : "")
+                    + (config ? I18n.T(_english, "配置只保存参数，不含图片。", " Configs store parameters only, without images.") : ""),
+                config ? I18n.T(_english, "应用并保存配置", "Apply & Save Config") : I18n.T(_english, "应用并导出", "Apply & Export"),
+                config ? I18n.T(_english, "仅保存主画布配置", "Save Canvas Config") : I18n.T(_english, "仅导出主画布", "Export Canvas Only"),
+                I18n.T(_english, "取消", "Cancel"), defaultCancel: true);
+            if (_closed || _activeCutoutView != view || view.IsBusy) return false;
+            return choice == 1 || (choice == 0 && await view.ApplyForLeaveAsync());
+        }
+        finally { _leavingCutoutPromptActive = false; }
     }
 
     private async Task<(TemplateDefinition Template, int Revision, DocumentSnapshot Snapshot, AkmtTemplatePackage? ExtPkg, int PromoVersion)?> PrepareExportContextAsync(bool requiresPromoSettings)
@@ -4599,9 +5135,11 @@ internal sealed class MainWindow : Window
 
         if (requiresPromoSettings && _promoSettings.HasInvalidBgDraft)
         {
-            SetStatus(en => I18n.T(en, "宣传拼版背景色无效（请输入有效 #RRGGBB），已阻止导出。", "Promo background color is invalid (#RRGGBB); export blocked."));
+            Notice(en => I18n.T(en, "宣传拼版背景色无效（请输入有效 #RRGGBB），已阻止导出。", "Promo background color is invalid (#RRGGBB); export blocked."), error: true);
             return null;
         }
+
+        if (!await ConfirmCutoutOutputAsync(config: false) || _selectedTemplate != target) return null;
 
         if (_exportGuard.IsExportBlocked(out var blockReason))
         {
@@ -4615,7 +5153,7 @@ internal sealed class MainWindow : Window
             }
             else
             {
-                SetStatus(en => I18n.T(en, $"导出已阻止：{blockReason}", $"Export blocked: {blockReason}"));
+                Notice(en => I18n.T(en, $"导出已阻止：{blockReason}", $"Export blocked: {blockReason}"), error: true);
                 return null;
             }
         }
@@ -4641,7 +5179,7 @@ internal sealed class MainWindow : Window
         if (_closed || !_exportGuard.CanCommitMainExport(target.Id, targetRev)
             || (requiresPromoSettings && !_promoSettings.CanCommitExport(promo.Version)))
         {
-            SetStatus(en => I18n.T(en, "导出准备期间模板或参数已变更，请重试导出。", "Template or edits changed during export validation; please retry."));
+            Notice(en => I18n.T(en, "导出准备期间模板或参数已变更，请重试导出。", "Template or edits changed during export validation; please retry."), error: true);
             return null;
         }
 
@@ -4649,23 +5187,28 @@ internal sealed class MainWindow : Window
         return (target, targetRev, doc, extPkg, promo.Version);
     }
 
-    private async Task SaveBothAsync()
+    private Task SaveBothAsync() => RunOutputAsync(new OutputOptions(), advanced: false);
+
+    private async Task WriteBothAsync(OutputOptions options, bool advanced)
     {
-        if (_exporting) return;
-        _exporting = true;
         try
         {
             var ctx = await PrepareExportContextAsync(requiresPromoSettings: true);
             if (ctx is not { } exportCtx) return;
             var (template, targetRev, doc, extPkg, targetPromoVer) = exportCtx;
+            int sequence = _exportSequence;
+            ReportStep(2, "选择文件夹并确认文件名", "Choosing destination and checking names");
+            using var suggested = await OutputFolderAsync();
 
             var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
             {
                 Title = I18n.T(_english, "选择导出文件夹（同时生成宣传 PNG 与分层 PSD）", "Select Output Folder (PNG + PSD)"),
+                SuggestedStartLocation = suggested,
                 AllowMultiple = false
             });
-            string? dir = folders.FirstOrDefault()?.TryGetLocalPath();
-            if (string.IsNullOrWhiteSpace(dir)) return;
+            using var folder = folders.FirstOrDefault();
+            string? dir = folder?.TryGetLocalPath();
+            if (string.IsNullOrWhiteSpace(dir)) { CancelOutput(); return; }
 
             bool IsExportStillCurrent() => !_closed && !_exportGuard.IsExportBlocked(out _)
                 && _selectedTemplate?.Id == template.Id && _revision == targetRev
@@ -4674,11 +5217,11 @@ internal sealed class MainWindow : Window
             // Re-verify template/revision/guard after picker returns (Item 15)
             if (!IsExportStillCurrent())
             {
-                SetStatus(en => I18n.T(en, "选择目录期间模板、参数或源图状态已变更，已取消旧任务导出，请重新导出。", "Template, edits, or source state changed during folder selection; export cancelled."));
+                Notice(en => I18n.T(en, "选择目录期间模板、参数或源图状态已变更，已取消旧任务导出，请重新导出。", "Template, edits, or source state changed during folder selection; export cancelled."), error: true);
                 return;
             }
 
-            string stem = SafeFileStem(template.Id);
+            string stem = options.Stem(SafeFileStem(template.Id), _projectPath);
             var plan = PairedExportWriter.Plan(dir, stem);
             PairedExportConflictAction conflictAction = PairedExportConflictAction.UseNumbered;
             if (plan.HasConflict)
@@ -4696,19 +5239,24 @@ internal sealed class MainWindow : Window
                     I18n.T(_english, "保留原件并使用新编号", "Keep Existing (Numbered)"),
                     I18n.T(_english, "覆盖原文件", "Overwrite Existing"),
                     I18n.T(_english, "取消", "Cancel"));
-                if (choice == 2 || choice < 0) return;
+                if (choice == 2 || choice < 0) { CancelOutput(); return; }
                 if (!IsExportStillCurrent())
                 {
-                    SetStatus(en => I18n.T(en, "确认覆盖期间模板、参数或源图状态已变更，已取消旧任务导出。", "State changed during conflict confirmation; export cancelled."));
+                    Notice(en => I18n.T(en, "确认覆盖期间模板、参数或源图状态已变更，已取消旧任务导出。", "State changed during conflict confirmation; export cancelled."), error: true);
                     return;
                 }
                 conflictAction = choice == 1 ? PairedExportConflictAction.Overwrite : PairedExportConflictAction.UseNumbered;
             }
 
-            var cachedResult = _result;
+            if (conflictAction == PairedExportConflictAction.Overwrite)
+            {
+                GuardOutput(plan.PngPath);
+                GuardOutput(plan.PsdPath);
+            }
+            var cachedResult = _renderedRevision == targetRev ? _result : null;
             bool portraitLarge = _portraitNatW > 2560 || _portraitNatH > 2560;
 
-            SetStatus(en => I18n.T(en, "正在以 600 DPI 渲染并安全写入 PNG + PSD…", "Rendering 600 DPI & writing PNG + PSD…"));
+            ReportStep(3, $"渲染 {template.Dpi} DPI 印刷图", $"Rendering at {template.Dpi} DPI");
             var (pngBytes, psdBytes) = await Task.Run(() =>
             {
                 var freshStamp = PortraitSourceValidator.ValidateSnapshotSource(doc, requireFullContentHash: true);
@@ -4720,50 +5268,52 @@ internal sealed class MainWindow : Window
                     : _renderer.Render(doc, _assets, extPkg, _library);
                 if (!string.Equals(exportResult.Template.Id, template.Id, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Export template mismatch.");
+                ReportEncoding(sequence, "PNG");
                 using var pms = new MemoryStream();
                 PngExport.Write(pms, _renderer.RenderPromo(doc, exportResult, _assets, extPkg), exportResult.Template.Dpi);
+                ReportEncoding(sequence, "PSD");
                 using var dms = new MemoryStream();
                 PsdWriter.Write(dms, exportResult.Preview, exportResult.Layers, exportResult.Template.Dpi);
-                return (pms.ToArray(), dms.ToArray());
+                return (EncodedBytes(pms), EncodedBytes(dms));
             });
             if (!IsExportStillCurrent())
             {
-                SetStatus(en => I18n.T(en, "渲染期间模板、参数或源图状态已变更，已取消写入旧导出结果。", "State changed during render; canceled committing stale export."));
+                Notice(en => I18n.T(en, "渲染期间模板、参数或源图状态已变更，已取消写入旧导出结果。", "State changed during render; canceled committing stale export."), error: true);
                 return;
             }
+            ReportStep(5, "安全写入 PNG 和 PSD", "Writing PNG and PSD");
             var (savedPng, savedPsd) = await Task.Run(() =>
-                PairedExportWriter.CommitPair(dir, stem, pngBytes, psdBytes, conflictAction,
+                PairedExportWriter.CommitPair(dir, stem, pngBytes.Span, psdBytes.Span, conflictAction,
                     confirmedPlan: plan,
                     preCommitGuard: () => !_closed
                         && _exportGuard.CanCommitMainExport(template.Id, targetRev)
                         && _promoSettings.CanCommitExport(targetPromoVer)));
             string pngName = Path.GetFileName(savedPng), psdName = Path.GetFileName(savedPsd);
-            SetStatus(en => I18n.T(en, $"已安全导出 {pngName} + {psdName}", $"Safely exported {pngName} + {psdName}"));
+            OutputDone(options, advanced, en => I18n.T(en, $"已导出 {pngName} + {psdName}", $"Exported {pngName} + {psdName}"), savedPng, savedPsd);
         }
         catch (OperationCanceledException)
         {
-            SetStatus(en => I18n.T(en, "已取消导出。", "Export cancelled."));
+            CancelOutput();
         }
         catch (PairedExportRollbackException rex)
         {
             string backups = rex.PreservedBackups.Count > 0
                 ? string.Join(", ", rex.PreservedBackups.Select(Path.GetFileName))
                 : "";
-            SetStatus(en => I18n.T(en,
+            Notice(en => I18n.T(en,
                 $"导出中断且自动回滚未完全成功（请勿删除备份：{backups}）：{rex.Message}",
-                $"Export failed with incomplete rollback (preserved backups: {backups}): {rex.Message}"));
+                $"Export failed with incomplete rollback (preserved backups: {backups}): {rex.Message}"), error: true);
         }
         catch (Exception ex)
         {
             string msg = ex.GetBaseException().Message;
-            SetStatus(en => I18n.T(en, $"导出失败：{msg}", $"Export failed: {msg}"));
+            Notice(en => I18n.T(en, $"导出失败：{msg}", $"Export failed: {msg}"), error: true);
         }
-        finally { _exporting = false; }
     }
 
     private async Task ExportConfigAsync()
     {
-        if (_selectedTemplate is not { } t) return;
+        if (!await ConfirmCutoutOutputAsync(config: true) || _selectedTemplate is not { } t) return;
         try
         {
             var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
@@ -4775,26 +5325,27 @@ internal sealed class MainWindow : Window
                 ShowOverwritePrompt = true
             });
             if (file is null) return;
-            var snap = BuildSnapshot(t) with
+            using var sf = file;
+            var path = sf.TryGetLocalPath();
+            if (string.IsNullOrWhiteSpace(path))
+                throw new IOException(I18n.T(_english, "请选择本地文件以安全保存配置。", "Select a local file to save the config safely."));
+            GuardOutput(path);
+            var snap = WithoutFront(BuildSnapshot(t)) with
             {
-                PortraitAsset = ImmutableMediaBytes.Empty,
-                PortraitFilePath = null,
                 BackgroundAsset = ImmutableMediaBytes.Empty,
                 BackImageAsset = ImmutableMediaBytes.Empty,
                 CustomLogoAsset = ImmutableMediaBytes.Empty
             };
-            var json = JsonSerializer.SerializeToUtf8Bytes(snap, new JsonSerializerOptions { WriteIndented = true });
-            using var sf = file;
-            await using var s = await sf.OpenWriteAsync();
-            if (s.CanSeek) s.SetLength(0);
-            await s.WriteAsync(json);
+            await Task.Run(() => PairedExportWriter.WriteBatch([
+                (path, stream => JsonSerializer.Serialize(stream, snap, new JsonSerializerOptions { WriteIndented = true }))
+            ]));
             string fn = sf.Name;
-            SetStatus(en => I18n.T(en, $"已保存参数配置 {fn}（仅参数，不含素材图片）", $"Saved config {fn} (parameters only, no images)"));
+            Notice(en => I18n.T(en, $"已保存参数配置 {fn}（仅参数，不含素材图片）", $"Saved config {fn} (parameters only, no images)"));
         }
         catch (Exception ex)
         {
-            string msg = ex.GetBaseException().Message;
-            SetStatus(en => I18n.T(en, $"导出配置失败：{msg}", $"Config export failed: {msg}"));
+            string msg = ex is PairedExportRollbackException ? ex.Message : ex.GetBaseException().Message;
+            Notice(en => I18n.T(en, $"导出配置失败：{msg}", $"Config export failed: {msg}"), error: true);
         }
     }
 
@@ -4817,11 +5368,14 @@ internal sealed class MainWindow : Window
                 throw new InvalidDataException("Invalid or empty config JSON.");
             if (!_templateItems.Any(t => string.Equals(t.Id, loaded.TemplateId.Value, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException($"Config template '{loaded.TemplateId.Value}' is not available in this edition.");
+            if (loaded.PortraitCrop is { IsValid: false })
+                throw new InvalidDataException(I18n.T(_english, "配置中的裁切范围无效。", "Invalid crop bounds in config."));
+            if (_activeTab == PreviewTab.Cutout) SwitchTabCore(PreviewTab.Cards);
             _nameplateHasHole = loaded.NameplateHasHole;
             _pass2BgOpacity = float.IsFinite(loaded.Pass2BgOpacity) ? Math.Clamp(loaded.Pass2BgOpacity, 0.1f, 1f) : 0.7f;
             if (!string.IsNullOrWhiteSpace(loaded.PromoBgColor) && SwatchStore.Normalize(loaded.PromoBgColor) is { } pbg)
                 _promoBgColor = pbg;
-            _promoSettings.ApplyExternal(_promoBgColor, _pass2BgOpacity, _nameplateHasHole);
+            _promoSettings.ApplyExternal(_promoBgColor, _pass2BgOpacity, _nameplateHasHole, loaded.PromoLayout);
 
             // Keep existing media for the target template without leaking unrelated template slots across templates (Item 21).
             bool sameTemplate = string.Equals(_activeTemplateId, loaded.TemplateId.Value, StringComparison.OrdinalIgnoreCase);
@@ -4830,10 +5384,8 @@ internal sealed class MainWindow : Window
             var keepBack = sameTemplate ? _backImgMedia : (existingTarget?.BackImageAsset ?? ImmutableMediaBytes.Empty);
             var keepLogo = sameTemplate ? _customLogoMedia : (existingTarget?.CustomLogoAsset ?? ImmutableMediaBytes.Empty);
 
-            _savedByTemplate[loaded.TemplateId.Value] = loaded with
+            _savedByTemplate[loaded.TemplateId.Value] = WithoutFront(loaded) with
             {
-                PortraitAsset = _portraitMedia,
-                PortraitFilePath = _portraitFilePath,
                 PortraitRevision = _portraitAssetRev,
                 BackgroundAsset = keepBg,
                 BackImageAsset = keepBack,
@@ -4842,14 +5394,15 @@ internal sealed class MainWindow : Window
                 NameplateLine2 = loaded.NameplateLine2 ?? new NameplateLine("", 0, 0, 1f)
             };
             ReloadTemplateList(loaded.TemplateId.Value);
+            _canvasAlignedPortraitRevision = loaded.PortraitCanvasAligned ? _portraitAssetRev : null;
             ApplyTemplateDefaults();
             string fn = Path.GetFileName(path);
-            SetStatus(en => I18n.T(en, $"已导入参数配置 {fn}（当前素材已保留）", $"Imported parameters from {fn} (media preserved)"));
+            Notice(en => I18n.T(en, $"已导入参数配置 {fn}（当前素材已保留）", $"Imported parameters from {fn} (media preserved)"));
         }
         catch (Exception ex)
         {
             string msg = ex.GetBaseException().Message;
-            SetStatus(en => I18n.T(en, $"导入配置失败：{msg}", $"Config import failed: {msg}"));
+            Notice(en => I18n.T(en, $"导入配置失败：{msg}", $"Config import failed: {msg}"), error: true);
         }
     }
 
@@ -4874,7 +5427,7 @@ internal sealed class MainWindow : Window
         _backStage.SetBaseBitmap(null);
         _bitmap?.Dispose(); _backBitmap?.Dispose();
         _bitmap = _backBitmap = null;
-        _backFrame.IsVisible = false;
+        ApplyFaces();
         SyncOverlay(force: true);
     }
 
@@ -4913,28 +5466,34 @@ internal sealed class MainWindow : Window
         catch { bitmap.Dispose(); throw; }
     }
 
-    private async Task SaveAsync(bool psd)
+    private Task SaveAsync(bool psd) => RunOutputAsync(new OutputOptions(psd ? OutputKind.Print : OutputKind.Promo), advanced: false);
+
+    private async Task WriteSingleAsync(OutputOptions options, bool advanced)
     {
-        if (_exporting) return;
-        _exporting = true;
+        bool psd = options.Kind == OutputKind.Print;
         string extension = psd ? "psd" : "png";
         try
         {
             var ctx = await PrepareExportContextAsync(requiresPromoSettings: !psd);
             if (ctx is not { } exportCtx) return;
             var (template, targetRev, doc, extPkg, targetPromoVer) = exportCtx;
-            string stem = SafeFileStem(template.Id);
+            int sequence = _exportSequence;
+            string stem = options.Stem(SafeFileStem(template.Id), _projectPath);
+            ReportStep(2, "选择导出文件", "Choosing destination");
+            using var suggested = await OutputFolderAsync();
 
             var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
             {
                 Title = psd ? I18n.ExportPsd(_english) : I18n.ExportPng(_english),
-                SuggestedFileName = psd ? stem : $"{stem}-promo",
+                SuggestedStartLocation = suggested,
+                SuggestedFileName = Path.GetFileNameWithoutExtension(options.Files(stem)[0]),
                 DefaultExtension = extension,
                 FileTypeChoices = [new FilePickerFileType(extension.ToUpperInvariant()) { Patterns = [$"*.{extension}"] }],
                 ShowOverwritePrompt = true
             });
-            if (file is null) return;
+            if (file is null) { CancelOutput(); return; }
             using var savedFile = file;
+            GuardOutput(file.TryGetLocalPath());
 
             bool IsExportStillCurrent() => !_closed && !_exportGuard.IsExportBlocked(out _)
                 && _selectedTemplate?.Id == template.Id && _revision == targetRev
@@ -4942,15 +5501,15 @@ internal sealed class MainWindow : Window
 
             if (!IsExportStillCurrent())
             {
-                SetStatus(en => I18n.T(en, "选择路径期间模板、参数或源图状态已变更，已取消旧任务导出，请重新导出。", "Template, edits, or source state changed during save dialog; export cancelled."));
+                Notice(en => I18n.T(en, "选择路径期间模板、参数或源图状态已变更，已取消旧任务导出，请重新导出。", "Template, edits, or source state changed during save dialog; export cancelled."), error: true);
                 return;
             }
 
-            var cachedResult = _result;
+            var cachedResult = _renderedRevision == targetRev ? _result : null;
             bool portraitLarge = _portraitNatW > 2560 || _portraitNatH > 2560;
 
-            SetStatus(en => I18n.T(en, $"正在以 600 DPI 导出 {extension.ToUpperInvariant()}…", $"Exporting 600 DPI {extension.ToUpperInvariant()}…"));
-            byte[] encoded = await Task.Run(() =>
+            ReportStep(3, $"渲染 {template.Dpi} DPI 图像", $"Rendering at {template.Dpi} DPI");
+            ReadOnlyMemory<byte> encoded = await Task.Run(() =>
             {
                 var freshStamp = PortraitSourceValidator.ValidateSnapshotSource(doc, requireFullContentHash: true);
                 bool canReuse = cachedResult is not null
@@ -4961,22 +5520,24 @@ internal sealed class MainWindow : Window
                     : _renderer.Render(doc, _assets, extPkg, _library);
                 if (!string.Equals(exportResult.Template.Id, template.Id, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Export template mismatch.");
+                ReportEncoding(sequence, extension.ToUpperInvariant());
                 using var buffer = new MemoryStream();
                 if (!psd)
                     PngExport.Write(buffer, _renderer.RenderPromo(doc, exportResult, _assets, extPkg), exportResult.Template.Dpi);
                 else
                     PsdWriter.Write(buffer, exportResult.Preview, exportResult.Layers, exportResult.Template.Dpi);
-                return buffer.ToArray();
+                return EncodedBytes(buffer);
             });
             if (!IsExportStillCurrent())
             {
-                SetStatus(en => I18n.T(en, "渲染期间模板、参数或源图状态已变更，已取消写入旧导出结果。", "State changed during render; canceled committing stale export."));
+                Notice(en => I18n.T(en, "渲染期间模板、参数或源图状态已变更，已取消写入旧导出结果。", "State changed during render; canceled committing stale export."), error: true);
                 return;
             }
+            ReportStep(5, "安全写入文件", "Writing file");
             string? localPath = savedFile.TryGetLocalPath();
             if (!string.IsNullOrWhiteSpace(localPath))
             {
-                await Task.Run(() => PairedExportWriter.WriteSingleAtomic(localPath, encoded, isPsd: psd,
+                await Task.Run(() => PairedExportWriter.WriteSingleAtomic(localPath, encoded.Span, isPsd: psd,
                     preCommitGuard: () => !_closed
                         && _exportGuard.CanCommitMainExport(template.Id, targetRev)
                         && (psd || _promoSettings.CanCommitExport(targetPromoVer))));
@@ -4986,24 +5547,24 @@ internal sealed class MainWindow : Window
                 await using var output = await savedFile.OpenWriteAsync();
                 if (!IsExportStillCurrent())
                 {
-                    SetStatus(en => I18n.T(en, "写入前模板、参数或源图状态已变更，已取消写入旧导出结果。", "State changed before write; canceled committing stale export."));
+                    Notice(en => I18n.T(en, "写入前模板、参数或源图状态已变更，已取消写入旧导出结果。", "State changed before write; canceled committing stale export."), error: true);
                     return;
                 }
                 if (output.CanSeek) output.SetLength(0);
                 await output.WriteAsync(encoded);
             }
             string savedName = savedFile.Name;
-            SetStatus(en => I18n.T(en, $"已导出 {savedName}", $"Exported {savedName}"));
+            OutputDone(options, advanced, en => I18n.T(en, $"已导出 {savedName}", $"Exported {savedName}"), localPath);
         }
         catch (Exception ex)
         {
             string msg = ex.GetBaseException().Message;
-            SetStatus(en => I18n.T(en, $"导出失败：{msg}", $"Export failed: {msg}"));
+            Notice(en => I18n.T(en, $"导出失败：{msg}", $"Export failed: {msg}"), error: true);
         }
-        finally { _exporting = false; }
     }
 
-    private async Task<int> ShowChoiceDialogAsync(string title, string message, string primaryText, string secondaryText, string cancelText)
+    internal async Task<int> ShowChoiceDialogAsync(string title, string message, string primaryText,
+        string? secondaryText, string cancelText, bool defaultCancel = false)
     {
         var dialog = new Window
         {
@@ -5019,16 +5580,17 @@ internal sealed class MainWindow : Window
         {
             Text = message,
             Foreground = _theme.Text,
-            FontSize = 12,
+            FontSize = UiTypography.Body,
             TextWrapping = TextWrapping.Wrap,
             LineHeight = 18
         };
-        var primaryBtn = new Button { Content = primaryText, IsDefault = true };
-        var secondaryBtn = new Button { Content = secondaryText };
-        var cancelBtn = new Button { Content = cancelText, IsCancel = true };
-        UiTheme.StyleButton(primaryBtn, _theme.Accent, _theme.AccentInk, _theme.Accent, fontSize: 12, weight: FontWeight.SemiBold, padding: new Thickness(12, 6));
-        UiTheme.StyleButton(secondaryBtn, _theme.PanelAlt, _theme.Text, _theme.Border, fontSize: 12, padding: new Thickness(12, 6));
-        UiTheme.StyleButton(cancelBtn, _theme.InputBg, _theme.Muted, _theme.Border, fontSize: 12, padding: new Thickness(12, 6));
+        var primaryBtn = new Button { Content = primaryText, IsDefault = !defaultCancel };
+        var secondaryBtn = new Button { Content = secondaryText, IsVisible = secondaryText is not null };
+        var cancelBtn = new Button { Content = cancelText, IsCancel = true, IsDefault = defaultCancel };
+        if (defaultCancel) dialog.Opened += (_, _) => cancelBtn.Focus();
+        _theme.StyleDialogPrimary(primaryBtn);
+        _theme.StyleDialogSecondary(secondaryBtn);
+        _theme.StyleDialogCancel(cancelBtn);
         primaryBtn.Click += (_, _) => dialog.Close(0);
         secondaryBtn.Click += (_, _) => dialog.Close(1);
         cancelBtn.Click += (_, _) => dialog.Close(2);
@@ -5047,6 +5609,7 @@ internal sealed class MainWindow : Window
             Spacing = 14,
             Children = { msgBlock, buttons }
         };
+        _theme.FrameDialog(dialog, defaultCancel ? "!" : "TF");
         int? result = await dialog.ShowDialog<int?>(this);
         return result ?? 2;
     }
@@ -5074,7 +5637,7 @@ internal sealed class MainWindow : Window
                     "检测到多图层未知结构 PSD，请勾选「主立绘层」及可选的「背景层」（取消将保持原有素材不变）：",
                     "Multiple layers detected in an unrecognized PSD. Pick the portrait layer and optional background layers (Cancel keeps existing assets):"),
             Foreground = _theme.Muted,
-            FontSize = 11.5,
+            FontSize = UiTypography.Compact,
             TextWrapping = TextWrapping.Wrap
         };
 
@@ -5097,7 +5660,7 @@ internal sealed class MainWindow : Window
                 IsChecked = i == defaultPortrait,
                 Content = I18n.T(_english, "人物", "Portrait"),
                 Foreground = _theme.Text,
-                FontSize = 11.5,
+                FontSize = UiTypography.Compact,
                 VerticalAlignment = VerticalAlignment.Center
             };
             var bgCheck = new CheckBox
@@ -5105,7 +5668,7 @@ internal sealed class MainWindow : Window
                 IsChecked = defaultBgSet.Contains(i),
                 Content = I18n.T(_english, "背景", "BG"),
                 Foreground = _theme.Text,
-                FontSize = 11.5,
+                FontSize = UiTypography.Compact,
                 VerticalAlignment = VerticalAlignment.Center
             };
             radio.IsCheckedChanged += (_, _) =>
@@ -5133,23 +5696,28 @@ internal sealed class MainWindow : Window
             {
                 Text = $"[{i}] {layer.Name} ({layer.Width}×{layer.Height}){(layer.Visible ? "" : I18n.T(_english, " · 隐藏", " · Hidden"))}",
                 Foreground = layer.Visible ? _theme.Text : _theme.Muted,
-                FontSize = 11.5,
+                FontSize = UiTypography.Compact,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
             };
             var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"), ColumnSpacing = 8 };
-            var thumbBox = new Border { Width = 38, Height = 38, Background = _theme.Checkerboard, BorderBrush = _theme.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Child = thumbImg };
+            var thumbBox = new Border { Width = 38, Height = 38, Background = _theme.Checkerboard, BorderBrush = _theme.Border, BorderThickness = new Thickness(1), CornerRadius = UiMetrics.Field, Child = thumbImg };
+            if (_theme.IsIndustrial)
+            {
+                ToolTip.SetTip(info, info.Text);
+                thumbBox.CornerRadius = new(2);
+            }
             rowGrid.Children.Add(thumbBox);
             Grid.SetColumn(info, 1); rowGrid.Children.Add(info);
             Grid.SetColumn(radio, 2); rowGrid.Children.Add(radio);
             Grid.SetColumn(bgCheck, 3); rowGrid.Children.Add(bgCheck);
-            rows.Children.Add(new Border { Background = _theme.PanelAlt, BorderBrush = _theme.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 5), Child = rowGrid });
+            rows.Children.Add(new Border { Background = _theme.PanelAlt, BorderBrush = _theme.Border, BorderThickness = new Thickness(1), CornerRadius = _theme.FrameRadius(UiMetrics.Toolbar), Padding = new Thickness(8, 5), Child = rowGrid });
         }
 
         okBtn.IsEnabled = portraitRadios.Any(r => r.Radio.IsChecked == true);
         var cancelBtn = new Button { Content = I18n.T(_english, "取消", "Cancel"), IsCancel = true };
-        UiTheme.StyleButton(okBtn, _theme.Accent, _theme.AccentInk, _theme.Accent, fontSize: 12, weight: FontWeight.SemiBold, padding: new Thickness(12, 6));
-        UiTheme.StyleButton(cancelBtn, _theme.InputBg, _theme.Muted, _theme.Border, fontSize: 12, padding: new Thickness(12, 6));
+        _theme.StyleDialogPrimary(okBtn);
+        _theme.StyleDialogCancel(cancelBtn);
         okBtn.Click += (_, _) =>
         {
             var selected = portraitRadios.FirstOrDefault(r => r.Radio.IsChecked == true);
@@ -5163,10 +5731,12 @@ internal sealed class MainWindow : Window
         var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8, Children = { cancelBtn, okBtn } };
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 10, Margin = new Thickness(16) };
         root.Children.Add(hint);
-        var scroller = new ScrollViewer { Content = rows };
+        if (_theme.IsIndustrial) rows.Margin = new Thickness(0, 0, 12, 0);
+        var scroller = new WheelScrollViewer { Content = rows };
         Grid.SetRow(scroller, 1); root.Children.Add(scroller);
         Grid.SetRow(footer, 2); root.Children.Add(footer);
         dialog.Content = root;
+        _theme.FrameDialog(dialog, "PSD");
 
         try
         {

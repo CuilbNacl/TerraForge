@@ -29,46 +29,74 @@ internal sealed class GuideLine(bool horizontal, double docPos)
     public double DocPos { get; set; } = docPos;
 }
 
+internal static class CanvasInput
+{
+    public static Vector Nudge(KeyEventArgs e)
+    {
+        if ((e.KeyModifiers & ~KeyModifiers.Shift) != 0) return default;
+        int step = e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? 10 : 1;
+        return e.Key switch
+        {
+            Key.Left => new(-step, 0), Key.Right => new(step, 0),
+            Key.Up => new(0, -step), Key.Down => new(0, step), _ => default
+        };
+    }
+
+    public static string SnapLabel(CanvasSnapSettings settings, bool english) => settings.Enabled
+        ? I18n.T(english, "吸附 ▾", "Snap ▾") : I18n.T(english, "吸附关 ▾", "Snap Off ▾");
+
+    public static void ShowSnapOptions(Button owner, CanvasSnapSettings settings, bool english, Action refresh)
+    {
+        var panel = new StackPanel { Spacing = 3 };
+        Add("启用吸附", "Enable Snapping", settings.Enabled, v => settings.Enabled = v);
+        Add("画布中心", "Canvas Center", settings.Center, v => settings.Center = v);
+        Add("画布边缘", "Canvas Edges", settings.Edges, v => settings.Edges = v);
+        Add("可见基准线", "Visible Guides", settings.Guides, v => settings.Guides = v);
+        panel.Children.Add(new TextBlock { FontSize = UiTypography.Body, Text = I18n.T(english,
+            "拖动时按 Ctrl 暂停吸附\n方向键微移 1 px，按住 Shift 移动 10 px",
+            "Hold Ctrl while dragging to bypass snapping\nArrows move 1 px, Shift + arrows move 10 px") });
+        new Flyout { Content = panel }.ShowMenuAt(owner);
+
+        void Add(string zh, string en, bool value, Action<bool> set)
+        {
+            var option = new CheckBox { Content = I18n.T(english, zh, en), IsChecked = value };
+            option.IsCheckedChanged += (_, _) => { set(option.IsChecked == true); refresh(); };
+            panel.Children.Add(option);
+        }
+    }
+}
+
 /// <summary>
-/// Unclipped viewport-space overlay drawn over the stage hosting:
+/// Viewport-space overlay drawn over the stage hosting:
 /// - Toggleable document-pixel rulers on top &amp; left of both cards
-/// - Drag-out cyan guide lines (drag back to ruler or double-click to remove) with magnetic snap
+/// - Drag-out guide lines (drag back to ruler or double-click to remove) with magnetic snap
 /// - Photoshop-style 8-handle free transform bounding box (4 corners + 4 edge midpoints + center crosshair + rotation knob)
 /// All math runs in the FIXED outer viewport (_stageOuter) coordinate space so zero transform self-feedback jitter occurs.
 /// </summary>
 internal sealed class CanvasOverlay : Control
 {
-    private static readonly IBrush Cyan = Brush.Parse("#0eb1f4");
-    private static readonly IBrush CyanFill = Brush.Parse("#220eb1f4");
-    private static readonly IBrush SnapGold = Brush.Parse("#fbbf24");
-    private static IBrush RulerBg = Brush.Parse("#dd151820");
-    private static IBrush RulerBorder = Brush.Parse("#364156");
-    private static IBrush RulerText = Brush.Parse("#9ba6b7");
+    internal EditorPalette Palette { get; private set; } = new(false);
+    private readonly Dictionary<int, FormattedText> _rulerLabels = new();
 
-    public void SetTheme(bool isLight)
+    private FormattedText RulerLabel(int coordinate)
     {
-        if (isLight)
-        {
-            RulerBg = Brush.Parse("#e6f5f7fb");
-            RulerBorder = Brush.Parse("#b8c5d8");
-            RulerText = Brush.Parse("#425066");
-        }
-        else
-        {
-            RulerBg = Brush.Parse("#dd151820");
-            RulerBorder = Brush.Parse("#364156");
-            RulerText = Brush.Parse("#9ba6b7");
-        }
+        if (_rulerLabels.TryGetValue(coordinate, out var text)) return text;
+        // Both axes share integer document labels. Zoom changes spacing, not the typeface or DIP size.
+        if (_rulerLabels.Count >= 256) _rulerLabels.Clear();
+        return _rulerLabels[coordinate] = new FormattedText(coordinate.ToString(CultureInfo.InvariantCulture),
+            CultureInfo.InvariantCulture, FlowDirection.LeftToRight, UiTypography.Ruler, UiTypography.RulerSize, Palette.RulerText);
+    }
+
+    public void SetTheme(UiTheme theme)
+    {
+        _rulerLabels.Clear();
+        Palette = theme.Editor;
         InvalidateVisual();
     }
-    private static readonly Pen BoxPen = new(Cyan, 1.5);
-    private static readonly Pen OuterBoxPen = new(Cyan, 1.1, new DashStyle([4, 3], 0));
-    private static readonly Pen HandlePen = new(Cyan, 1.5);
-    private static readonly Pen GuidePen = new(Cyan, 1.0, new DashStyle([4, 3], 0));
-    private static readonly Pen SnapPen = new(SnapGold, 1.2);
-    private static readonly Typeface RulerTypeface = new("Consolas, Microsoft YaHei, sans-serif");
 
+    public bool ShowRegistration { get; set; }
     public bool ShowRulers { get; set; }
+    public GuideOptions GuideOptions { get; set; } = new();
     public bool ShowTransformBox { get; set; }
     public bool TransformOnBackCard { get; set; }
     public bool SupportsRotation { get; set; }
@@ -77,6 +105,9 @@ internal sealed class CanvasOverlay : Control
     public int DocH { get; set; } = 2929;
 
     // Document-to-viewport mapping computed in fixed _stageOuter coordinates
+    public PrintLines PrintLines { get; set; }
+    public CanvasPrintGuides? PrintGuides { get; set; }
+    private Rect FirstCard => FrontCardRect.Width > 0 ? FrontCardRect : BackCardRect;
     public Rect FrontCardRect { get; set; }
     public Rect BackCardRect { get; set; }
     public bool HasBackCard { get; set; }
@@ -89,80 +120,30 @@ internal sealed class CanvasOverlay : Control
     public double PortraitRotationDeg { get; set; }
 
     public List<GuideLine> Guides { get; } = [];
-    public GuideLine? ActiveSnapH { get; set; }
-    public GuideLine? ActiveSnapV { get; set; }
-    public bool SnapToCardCenterH { get; set; }
-    public bool SnapToCardCenterV { get; set; }
+    public double? ActiveSnapH { get; set; }
+    public double? ActiveSnapV { get; set; }
 
     public const double RulerThickness = 18;
     private const double HandleHalf = 4.5;
     private const double HitRadius = 9.0;
     private const double RotateOffset = 20.0;
-    private const double InterCardSafeMargin = 8.0;
-
-    public Rect? OtherCardRect => HasBackCard && BackCardRect.Width > 1
-        ? (TransformOnBackCard ? FrontCardRect : BackCardRect)
-        : null;
-
-    /// <summary>
-    /// Clamps a viewport point along the segment toward the active box center so handles never
-    /// intrude onto the sibling card's interactive region while keeping true document geometry unchanged.
-    /// </summary>
-    private Point ClampHandleAwayFromSibling(Point pt, Point center)
-    {
-        if (OtherCardRect is not { } other) return pt;
-        if (!TransformOnBackCard)
-        {
-            double maxX = other.Left - InterCardSafeMargin;
-            if (pt.X <= maxX) return pt;
-            double dx = pt.X - center.X;
-            if (Math.Abs(dx) < 1e-3) return new Point(maxX, pt.Y);
-            double t = Math.Clamp((maxX - center.X) / dx, 0.0, 1.0);
-            return new Point(maxX, center.Y + (pt.Y - center.Y) * t);
-        }
-        else
-        {
-            double minX = other.Right + InterCardSafeMargin;
-            if (pt.X >= minX) return pt;
-            double dx = pt.X - center.X;
-            if (Math.Abs(dx) < 1e-3) return new Point(minX, pt.Y);
-            double t = Math.Clamp((minX - center.X) / dx, 0.0, 1.0);
-            return new Point(minX, center.Y + (pt.Y - center.Y) * t);
-        }
-    }
-
-    public (Point[] Corners, Point[] Midpoints, Point Center, Point RotateKnob, double ScaleX, double ScaleY) GetInteractiveBoxPoints()
-    {
-        var (corners, mids, center, rotKnob, sx, sy) = GetBoxPoints();
-        if (OtherCardRect is null)
-            return (corners, mids, center, rotKnob, sx, sy);
-
-        var clampedCorners = new Point[4];
-        var clampedMids = new Point[4];
-        for (int i = 0; i < 4; i++)
-        {
-            clampedCorners[i] = ClampHandleAwayFromSibling(corners[i], center);
-            clampedMids[i] = ClampHandleAwayFromSibling(mids[i], center);
-        }
-        var clampedRot = ClampHandleAwayFromSibling(rotKnob, center);
-        return (clampedCorners, clampedMids, center, clampedRot, sx, sy);
-    }
 
     public CanvasOverlay()
     {
+        ClipToBounds = true; // The viewport, not the gap between cards, bounds the handles.
         IsHitTestVisible = false; // MainWindow handles hit-testing in unified _stageOuter coordinates!
     }
 
     public Point DocToView(double dx, double dy, bool onBack = false)
     {
-        var r = onBack && HasBackCard ? BackCardRect : FrontCardRect;
+        var r = onBack && HasBackCard ? BackCardRect : FirstCard;
         if (DocW <= 0 || DocH <= 0 || r.Width <= 0 || r.Height <= 0) return default;
         return new Point(r.X + dx / DocW * r.Width, r.Y + dy / DocH * r.Height);
     }
 
     public Point ViewToDoc(Point vp, bool onBack = false)
     {
-        var r = onBack && HasBackCard ? BackCardRect : FrontCardRect;
+        var r = onBack && HasBackCard ? BackCardRect : FirstCard;
         if (r.Width <= 0 || r.Height <= 0) return default;
         return new Point((vp.X - r.X) / r.Width * DocW, (vp.Y - r.Y) / r.Height * DocH);
     }
@@ -185,64 +166,60 @@ internal sealed class CanvasOverlay : Control
         return (corners, mids, new Point(cx, cy), rotKnob, sx, sy);
     }
 
+    public bool IgnoreGuideHits { get; set; }
     public (TransformHandle Handle, GuideLine? Guide) HitTest(Point vp)
     {
-        if (ShowRulers)
-        {
-            var ruler = HitRuler(IsOnBack(vp) ? BackCardRect : FrontCardRect);
-            if (ruler != TransformHandle.None) return (ruler, null);
-        }
+        var viewport = new Rect(Bounds.Size);
+        if (!viewport.Contains(vp)) return (TransformHandle.None, null);
 
         bool body = false;
         if (ShowTransformBox && PortraitDocW > 0 && PortraitDocH > 0 && TransformCardRect.Width > 0)
         {
-            var (trueCorners, _, center, _, _, _) = GetBoxPoints();
-            var (corners, mids, _, rotKnob, _, _) = GetInteractiveBoxPoints();
-            bool inSiblingCard = OtherCardRect is { } sibling && sibling.Contains(vp);
-            if (!inSiblingCard)
+            var (corners, mids, center, rotKnob, _, _) = GetBoxPoints();
+            double distance = HitRadius;
+            TransformHandle closest = TransformHandle.None;
+            Check(corners[0], TransformHandle.TopLeft);
+            Check(corners[1], TransformHandle.TopRight);
+            Check(corners[2], TransformHandle.BottomRight);
+            Check(corners[3], TransformHandle.BottomLeft);
+            Check(mids[0], TransformHandle.Top);
+            Check(mids[1], TransformHandle.Right);
+            Check(mids[2], TransformHandle.Bottom);
+            Check(mids[3], TransformHandle.Left);
+            if (SupportsRotation) Check(rotKnob, TransformHandle.Rotate);
+            if (closest != TransformHandle.None) return (closest, null);
+
+            // Restrict body hits to the active card so off-card portrait overflow never blocks sibling selection.
+            if (TransformCardRect.Contains(vp))
             {
-                double distance = HitRadius;
-                TransformHandle closest = TransformHandle.None;
-                Check(corners[0], TransformHandle.TopLeft);
-                Check(corners[1], TransformHandle.TopRight);
-                Check(corners[2], TransformHandle.BottomRight);
-                Check(corners[3], TransformHandle.BottomLeft);
-                Check(mids[0], TransformHandle.Top);
-                Check(mids[1], TransformHandle.Right);
-                Check(mids[2], TransformHandle.Bottom);
-                Check(mids[3], TransformHandle.Left);
-                if (SupportsRotation) Check(rotKnob, TransformHandle.Rotate);
-                if (closest != TransformHandle.None) return (closest, null);
+                var relative = Matrix.CreateRotation(-PortraitRotationDeg * Math.PI / 180)
+                    .Transform(new Point(vp.X - center.X, vp.Y - center.Y));
+                body = Math.Abs(relative.X) <= Dist(corners[0], corners[1]) / 2 &&
+                    Math.Abs(relative.Y) <= Dist(corners[1], corners[2]) / 2;
+            }
 
-                // Restrict body hits to the active card so off-card portrait overflow never blocks sibling selection.
-                if (TransformCardRect.Contains(vp))
-                {
-                    var relative = Matrix.CreateRotation(-PortraitRotationDeg * Math.PI / 180)
-                        .Transform(new Point(vp.X - center.X, vp.Y - center.Y));
-                    body = Math.Abs(relative.X) <= Dist(trueCorners[0], trueCorners[1]) / 2 &&
-                        Math.Abs(relative.Y) <= Dist(trueCorners[1], trueCorners[2]) / 2;
-                }
-
-                void Check(Point handle, TransformHandle kind)
-                {
-                    double candidate = Dist(vp, handle);
-                    if (candidate > distance) return;
-                    distance = candidate;
-                    closest = kind;
-                }
+            void Check(Point handle, TransformHandle kind)
+            {
+                if (!viewport.Contains(handle)) return;
+                double candidate = Dist(vp, handle);
+                if (candidate > distance) return;
+                distance = candidate;
+                closest = kind;
             }
         }
 
-        if (ShowRulers)
+        if (ShowRulers && !GuideOptions.Locked && !IgnoreGuideHits)
         {
             bool back = IsOnBack(vp);
-            var card = back ? BackCardRect : FrontCardRect;
-            foreach (var guide in Guides)
+            var card = back ? BackCardRect : FirstCard;
+            var ruler = HitRuler(card);
+            if (ruler != TransformHandle.None) return (ruler, null);
+            if (!GuideOptions.Hidden) foreach (var guide in Guides)
             {
                 if (guide.Horizontal)
                 {
                     double y = DocToView(0, guide.DocPos, back).Y;
-                    if (Math.Abs(vp.Y - y) <= 5 && vp.X >= FrontCardRect.X - RulerThickness &&
+                    if (Math.Abs(vp.Y - y) <= 5 && vp.X >= FirstCard.X - RulerThickness &&
                         vp.X <= (HasBackCard ? BackCardRect.Right : FrontCardRect.Right) + 20)
                         return (TransformHandle.GuideH, guide);
                 }
@@ -267,9 +244,9 @@ internal sealed class CanvasOverlay : Control
         }
     }
 
-    public bool IsOnBack(Point point) => HasBackCard &&
+    public bool IsOnBack(Point point) => HasBackCard && (FrontCardRect.Width <= 0 ||
         new Rect(BackCardRect.X - RulerThickness, BackCardRect.Y - RulerThickness,
-            BackCardRect.Width + RulerThickness, BackCardRect.Height + RulerThickness).Contains(point);
+            BackCardRect.Width + RulerThickness, BackCardRect.Height + RulerThickness).Contains(point));
 
     public Cursor GetCursorFor(TransformHandle h) => h switch
     {
@@ -286,36 +263,43 @@ internal sealed class CanvasOverlay : Control
 
     public override void Render(DrawingContext ctx)
     {
-        if (FrontCardRect.Width <= 1 || FrontCardRect.Height <= 1) return;
+        if (FirstCard.Width <= 1 || FirstCard.Height <= 1) return;
+        if (ShowRegistration && !ShowRulers)
+        {
+            Palette.DrawRegistration(ctx, FrontCardRect);
+            if (HasBackCard) Palette.DrawRegistration(ctx, BackCardRect);
+        }
+        PrintGuides?.Draw(ctx, FrontCardRect, false, PrintLines, Palette);
+        if (HasBackCard) PrintGuides?.Draw(ctx, BackCardRect, true, PrintLines, Palette);
 
         if (ShowRulers)
         {
-            DrawRulersForCard(ctx, FrontCardRect);
+            if (FrontCardRect.Width > 1) DrawRulersForCard(ctx, FrontCardRect);
             if (HasBackCard && BackCardRect.Width > 1)
                 DrawRulersForCard(ctx, BackCardRect);
 
-            double xMin = FrontCardRect.X - RulerThickness;
+            double xMin = FirstCard.X - RulerThickness;
             double xMax = (HasBackCard ? BackCardRect.Right : FrontCardRect.Right) + 12;
-            double yMin = FrontCardRect.Y - RulerThickness;
-            double yMax = FrontCardRect.Bottom + 12;
+            double yMin = FirstCard.Y - RulerThickness;
+            double yMax = FirstCard.Bottom + 12;
 
-            foreach (var g in Guides)
+            if (!GuideOptions.Hidden) foreach (var g in Guides)
             {
-                bool active = g == ActiveSnapH || g == ActiveSnapV;
-                var pen = active ? SnapPen : GuidePen;
+                bool active = g.DocPos == (g.Horizontal ? ActiveSnapH : ActiveSnapV);
+                var pen = active ? Palette.Snap : Palette.Guide;
                 if (g.Horizontal)
                 {
                     double y = DocToView(0, g.DocPos).Y;
-                    ctx.DrawLine(pen, new Point(xMin, y), new Point(xMax, y));
+                    Palette.DrawLine(ctx, pen, new Point(xMin, y), new Point(xMax, y));
                 }
                 else
                 {
                     double x = DocToView(g.DocPos, 0).X;
-                    ctx.DrawLine(pen, new Point(x, yMin), new Point(x, yMax));
-                    if (HasBackCard)
+                    Palette.DrawLine(ctx, pen, new Point(x, yMin), new Point(x, yMax));
+                    if (HasBackCard && FrontCardRect.Width > 0)
                     {
                         double xb = DocToView(g.DocPos, 0, onBack: true).X;
-                        ctx.DrawLine(pen, new Point(xb, yMin), new Point(xb, yMax));
+                        Palette.DrawLine(ctx, pen, new Point(xb, yMin), new Point(xb, yMax));
                     }
                 }
             }
@@ -323,61 +307,55 @@ internal sealed class CanvasOverlay : Control
         }
 
         var card = TransformCardRect;
-        if (SnapToCardCenterH)
-            ctx.DrawLine(SnapPen, new Point(card.X, card.Center.Y), new Point(card.Right, card.Center.Y));
-        if (SnapToCardCenterV)
-            ctx.DrawLine(SnapPen, new Point(card.Center.X, card.Y), new Point(card.Center.X, card.Bottom));
+        if (ActiveSnapH is { } sy)
+        {
+            double y = card.Y + sy * card.Height / Math.Max(1, DocH);
+            Palette.DrawLine(ctx, Palette.Snap, new Point(card.X, y), new Point(card.Right, y));
+            ctx.DrawEllipse(Palette.SnapHighlight, Palette.HandleEdge, new Point(card.X, y), 3, 3);
+            ctx.DrawEllipse(Palette.SnapHighlight, Palette.HandleEdge, new Point(card.Right, y), 3, 3);
+        }
+        if (ActiveSnapV is { } sx)
+        {
+            double x = card.X + sx * card.Width / Math.Max(1, DocW);
+            Palette.DrawLine(ctx, Palette.Snap, new Point(x, card.Y), new Point(x, card.Bottom));
+            ctx.DrawEllipse(Palette.SnapHighlight, Palette.HandleEdge, new Point(x, card.Y), 3, 3);
+            ctx.DrawEllipse(Palette.SnapHighlight, Palette.HandleEdge, new Point(x, card.Bottom), 3, 3);
+        }
 
         if (ShowTransformBox && PortraitDocW > 0 && PortraitDocH > 0)
         {
-            var (trueCorners, _, center, _, _, _) = GetBoxPoints();
-            var (corners, mids, _, rotKnob, _, _) = GetInteractiveBoxPoints();
-            var trueGeo = new StreamGeometry();
-            using (var gc = trueGeo.Open())
+            var (corners, mids, center, rotKnob, _, _) = GetBoxPoints();
+            var box = new StreamGeometry();
+            using (var gc = box.Open())
             {
-                gc.BeginFigure(trueCorners[0], true);
-                gc.LineTo(trueCorners[1]);
-                gc.LineTo(trueCorners[2]);
-                gc.LineTo(trueCorners[3]);
+                gc.BeginFigure(corners[0], true);
+                gc.LineTo(corners[1]);
+                gc.LineTo(corners[2]);
+                gc.LineTo(corners[3]);
                 gc.EndFigure(true);
             }
 
-            // 1. Cyan fill is strictly clipped to the active card so wide/square portraits NEVER wash over the sibling card or headers.
+            // The outline follows the artwork across both faces. Only the active
+            // face gets the tint and accepts body drags.
+            if (Palette.Keyline != null) ctx.DrawGeometry(null, Palette.Keyline, box);
+            ctx.DrawGeometry(null, Palette.OuterSelection, box);
             using (ctx.PushClip(card))
-                ctx.DrawGeometry(CyanFill, null, trueGeo);
-
-            // 2. Subtle dashed outer outline clipped to the active card's side half-plane (never crosses into sibling card).
-            Rect sideClip = OtherCardRect is { } sibling
-                ? (!TransformOnBackCard
-                    ? new Rect(0, 0, Math.Max(0, sibling.Left - InterCardSafeMargin), Bounds.Height)
-                    : new Rect(sibling.Right + InterCardSafeMargin, 0, Math.Max(0, Bounds.Width - (sibling.Right + InterCardSafeMargin)), Bounds.Height))
-                : new Rect(Bounds.Size);
-            using (ctx.PushClip(sideClip))
-            {
-                ctx.DrawGeometry(null, OuterBoxPen, trueGeo);
-                using (ctx.PushClip(card))
-                    ctx.DrawGeometry(null, BoxPen, trueGeo);
-            }
+                ctx.DrawGeometry(Palette.SelectionFill, Palette.Selection, box);
 
             // Rotation stem & knob
             if (SupportsRotation)
             {
-                ctx.DrawLine(BoxPen, mids[0], rotKnob);
-                ctx.DrawEllipse(Brushes.White, HandlePen, rotKnob, 5.0, 5.0);
+                Palette.DrawLine(ctx, Palette.Selection, mids[0], rotKnob);
+                ctx.DrawEllipse(Palette.HandleFill, Palette.HandleEdge ?? Palette.Selection, rotKnob, 5.0, 5.0);
             }
 
-            // Center crosshair (+) clipped to sideClip
-            if (sideClip.Contains(center))
-            {
-                ctx.DrawLine(BoxPen, new Point(center.X - 6, center.Y), new Point(center.X + 6, center.Y));
-                ctx.DrawLine(BoxPen, new Point(center.X, center.Y - 6), new Point(center.X, center.Y + 6));
-            }
+            Palette.DrawLine(ctx, Palette.Selection, new Point(center.X - 6, center.Y), new Point(center.X + 6, center.Y));
+            Palette.DrawLine(ctx, Palette.Selection, new Point(center.X, center.Y - 6), new Point(center.X, center.Y + 6));
 
-            // 8 white square handles (4 corners + 4 midpoints) — kept on active card's side so all 8 remain operable
             foreach (var pt in corners)
-                ctx.DrawRectangle(Brushes.White, HandlePen, new Rect(pt.X - HandleHalf, pt.Y - HandleHalf, HandleHalf * 2, HandleHalf * 2));
+                ctx.DrawRectangle(Palette.HandleFill, Palette.HandleEdge ?? Palette.Selection, new Rect(pt.X - HandleHalf, pt.Y - HandleHalf, HandleHalf * 2, HandleHalf * 2));
             foreach (var pt in mids)
-                ctx.DrawRectangle(Brushes.White, HandlePen, new Rect(pt.X - HandleHalf, pt.Y - HandleHalf, HandleHalf * 2, HandleHalf * 2));
+                ctx.DrawRectangle(Palette.HandleFill, Palette.HandleEdge ?? Palette.Selection, new Rect(pt.X - HandleHalf, pt.Y - HandleHalf, HandleHalf * 2, HandleHalf * 2));
         }
     }
 
@@ -386,37 +364,54 @@ internal sealed class CanvasOverlay : Control
         var topRect = new Rect(card.X, card.Y - RulerThickness, card.Width, RulerThickness);
         var leftRect = new Rect(card.X - RulerThickness, card.Y, RulerThickness, card.Height);
         var corner = new Rect(card.X - RulerThickness, card.Y - RulerThickness, RulerThickness, RulerThickness);
-        var pen = new Pen(RulerBorder, 1);
-        ctx.DrawRectangle(RulerBg, pen, corner);
-        ctx.DrawRectangle(RulerBg, pen, topRect);
-        ctx.DrawRectangle(RulerBg, pen, leftRect);
+        var pen = new Pen(Palette.RulerBorder, 1);
+        ctx.DrawRectangle(Palette.RulerBackground, pen, corner);
+        ctx.DrawRectangle(Palette.RulerBackground, pen, topRect);
+        ctx.DrawRectangle(Palette.RulerBackground, pen, leftRect);
 
         // Adaptive tick step so labels never collide
         double pxPerDocX = card.Width / Math.Max(1, DocW);
         int step = pxPerDocX < 0.14 ? 1000 : pxPerDocX < 0.28 ? 500 : 250;
+        if (Palette.Industrial)
+        {
+            ctx.DrawRectangle(Palette.HandleFill, Palette.HandleEdge, corner.Deflate(5));
+            DrawSubdivisions(ctx, pen, topRect, step * pxPerDocX, true);
+        }
         for (int dx = 0; dx <= DocW; dx += step)
         {
             double x = card.X + dx * pxPerDocX;
             ctx.DrawLine(pen, new Point(x, topRect.Bottom - 6), new Point(x, topRect.Bottom));
-            var ft = new FormattedText(dx.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture,
-                FlowDirection.LeftToRight, RulerTypeface, 8.5, RulerText);
+            var ft = RulerLabel(dx);
             if (x + ft.Width < topRect.Right + 6)
                 ctx.DrawText(ft, new Point(x + 2, topRect.Y + 2));
         }
 
         double pxPerDocY = card.Height / Math.Max(1, DocH);
         int stepY = pxPerDocY < 0.14 ? 1000 : pxPerDocY < 0.28 ? 500 : 250;
+        if (Palette.Industrial) DrawSubdivisions(ctx, pen, leftRect, stepY * pxPerDocY, false);
         for (int dy = 0; dy <= DocH; dy += stepY)
         {
             double y = card.Y + dy * pxPerDocY;
             ctx.DrawLine(pen, new Point(leftRect.Right - 6, y), new Point(leftRect.Right, y));
-            var ft = new FormattedText(dy.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture,
-                FlowDirection.LeftToRight, RulerTypeface, 8.5, RulerText);
+            var ft = RulerLabel(dy);
             if (y + ft.Width < leftRect.Bottom + 6)
             {
                 using (ctx.PushTransform(Matrix.CreateRotation(-Math.PI / 2) * Matrix.CreateTranslation(leftRect.X + 2, y + ft.Width + 2)))
                     ctx.DrawText(ft, new Point(0, 0));
             }
+        }
+    }
+
+    private static void DrawSubdivisions(DrawingContext ctx, Pen pen, Rect strip, double major, bool horizontal)
+    {
+        if (major < 25) return;
+        double length = horizontal ? strip.Width : strip.Height;
+        for (int i = 1; i * major / 5 < length; i++)
+        {
+            if (i % 5 == 0) continue;
+            double d = i * major / 5;
+            if (horizontal) ctx.DrawLine(pen, new(strip.X + d, strip.Bottom - 3), new(strip.X + d, strip.Bottom));
+            else ctx.DrawLine(pen, new(strip.Right - 3, strip.Y + d), new(strip.Right, strip.Y + d));
         }
     }
 

@@ -5,7 +5,8 @@ param(
     [ValidateSet("win-x64", "osx-arm64", "osx-x64", "linux-x64")]
     [string]$Runtime = "win-x64",
     [switch]$SkipZip,
-    [switch]$SkipMirror
+    [switch]$SkipMirror,
+    [switch]$Mirror
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,6 +16,14 @@ $DesktopProj = Join-Path $RepoRoot "src\Merch.Desktop.Avalonia\Merch.Desktop.Ava
 $ReleaseDir = Join-Path $RepoRoot "release_package"
 $ReleaseMeta = Get-Content -LiteralPath (Join-Path $RepoRoot "build\release.json") -Raw -Encoding UTF8 | ConvertFrom-Json
 $Version = [string]$ReleaseMeta.version
+
+if ($Mirror -and $SkipMirror) { throw 'Choose either -Mirror or -SkipMirror.' }
+# Validate edition and metadata before any publish operation.
+$Edition = $Edition.ToLowerInvariant()
+$Targets = if ($Edition -eq 'all') { @('full','lite') } else { @($Edition) }
+foreach ($target in $Targets) {
+    & "$PSScriptRoot/verify-release.ps1" -Edition $target -Runtime $Runtime | Out-Host
+}
 
 function Assert-NotReparsePoint([string]$Path) {
     if (Test-Path -LiteralPath $Path) {
@@ -41,6 +50,11 @@ function Publish-Edition([string]$Ed) {
         "arknights-merch-v2-$Ed"
     }
     $HostFile = if ($Runtime -eq "win-x64") { "$ExeName.exe" } else { "Merch.Desktop.Avalonia" }
+    if (!$SkipZip) {
+        $ZipName = if ($Runtime -eq 'win-x64') { "TerraForge-$MsbuildEd-v$Version-Portable-$Runtime.zip" } else { "明日方舟周边生成器-v$Version-$Label-$Runtime.zip" }
+        $ZipPath = Join-Path $ReleaseDir $ZipName
+        if (Test-Path -LiteralPath $ZipPath) { throw "Output already exists: $ZipPath" }
+    }
     $StageDir = Join-Path $RepoRoot ("obj\publish-stage-$Ed-$Runtime-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 
     Write-Host "=== Publishing $MsbuildEd ($Runtime) -> $OutDir ===" -ForegroundColor Cyan
@@ -88,36 +102,16 @@ function Publish-Edition([string]$Ed) {
             edition = $Ed
             version = $Version
             runtime = $Runtime
-            framework = "net10.0"
+            framework = $ReleaseMeta.targetFramework
             builtAt = (Get-Date -Format "o")
         } | ConvertTo-Json -Depth 3
         [System.IO.File]::WriteAllText((Join-Path $StageDir "assets\edition.json"), $Manifest, [System.Text.UTF8Encoding]::new($false))
 
-        # Strict font & asset closure guard.
-        $FontsDir = Join-Path $StageDir "assets\fonts"
-        $SerifPath = Join-Path $FontsDir "SourceHanSerifSC-Bold.otf"
-        $MiSansPath = Join-Path $FontsDir "MiSansVF.ttf"
-        $CatalogPath = Join-Path $StageDir "assets\catalog.json"
-        if (-not (Test-Path -LiteralPath $CatalogPath -PathType Leaf)) {
-            throw "Package is missing assets/catalog.json!"
-        }
-        $FontCount = (Get-ChildItem -LiteralPath $FontsDir -File).Count
-        if (-not (Test-Path -LiteralPath $MiSansPath)) {
-            throw "Package is missing shared font MiSansVF.ttf!"
-        }
-        if ($IsLite -and ($FontCount -ne 2 -or (Test-Path -LiteralPath $SerifPath))) {
-            throw "Lite package must contain exactly 2 fonts (BebasNeue-Bold.otf + MiSansVF.ttf) without SourceHanSerifSC-Bold.otf (found $FontCount)!"
-        }
-        if (-not $IsLite -and ($FontCount -ne 7 -or -not (Test-Path -LiteralPath $SerifPath))) {
-            throw "Full package must contain exactly 7 fonts including SourceHanSerifSC-Bold.otf (found $FontCount)!"
-        }
-        Write-Host "Verified host & font closure: $HostFile, $FontCount fonts in $MsbuildEd." -ForegroundColor Green
+        & "$PSScriptRoot/verify-release.ps1" -Edition $Ed -Runtime $Runtime -Payload $StageDir | Out-Host
 
         # Archive from the clean staging directory into a temp .zip (required by Compress-Archive) before replacing the final ZIP.
         if (-not $SkipZip) {
             New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
-            $ZipName = if ($Runtime -eq "win-x64") { "TerraForge-$MsbuildEd-v$Version-Portable-$Runtime.zip" } else { "明日方舟周边生成器-v2.0-$Label-$Runtime.zip" }
-            $ZipPath = Join-Path $ReleaseDir $ZipName
             $TmpZip = Join-Path $ReleaseDir ("__staging-$Ed-$Runtime-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".zip")
             try {
                 Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $TmpZip -CompressionLevel Optimal
@@ -130,7 +124,7 @@ function Publish-Edition([string]$Ed) {
                 } finally {
                     $arch.Dispose()
                 }
-                Move-Item -LiteralPath $TmpZip -Destination $ZipPath -Force
+                [IO.File]::Move($TmpZip, $ZipPath)
                 $SizeMb = [math]::Round((Get-Item -LiteralPath $ZipPath).Length / 1MB, 2)
                 Write-Host "Verified & created ZIP: $ZipPath ($SizeMb MB)" -ForegroundColor Green
             } finally {
@@ -138,7 +132,7 @@ function Publish-Edition([string]$Ed) {
             }
         }
 
-        if ($SkipMirror) { return }
+        if ($SkipMirror -or !$Mirror) { return }
 
         # Pre-check reparse points on target root and all staged replacement destinations before modifying OutDir.
         Assert-NotReparsePoint $OutDir
@@ -167,7 +161,6 @@ function Publish-Edition([string]$Ed) {
     }
 }
 
-$Targets = if ($Edition -eq "all") { @("full", "lite") } else { @($Edition) }
 foreach ($t in $Targets) {
     Publish-Edition $t
 }

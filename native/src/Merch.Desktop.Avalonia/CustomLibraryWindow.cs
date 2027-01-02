@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -12,23 +13,35 @@ internal sealed class CustomLibraryWindow : Window
 {
     private readonly CustomLibraryStore _store;
     private readonly bool _english;
-    private readonly ListBox _factionList = new();
-    private readonly ListBox _branchList = new();
-    private readonly ListBox _regionList = new();
-    private readonly TextBlock _msg = new() { Foreground = Brush.Parse("#9ba6b7"), FontSize = 12, TextWrapping = TextWrapping.Wrap };
+    private readonly UiTheme _theme;
+    private readonly WheelListBox _factionList = new();
+    private readonly WheelListBox _branchList = new();
+    private readonly WheelListBox _regionList = new();
+    private readonly TextBlock _msg = new() { FontSize = UiTypography.Body, TextWrapping = TextWrapping.Wrap };
     private byte[]? _pendingBranchIcon;
     private string _pendingBranchExt = ".png";
 
     public bool Changed { get; private set; }
 
-    public CustomLibraryWindow(CustomLibraryStore store, bool english)
+    public CustomLibraryWindow(CustomLibraryStore store, bool english) : this(store, english, null) { }
+
+    public CustomLibraryWindow(CustomLibraryStore store, bool english, UiTheme? theme)
     {
         _store = store;
         _english = english;
         Title = I18n.T(english, "自定义图库（便携持久化）", "Custom Library (Portable)");
         Width = 720;
         Height = 540;
-        Background = Brush.Parse("#111318");
+        _theme = theme ?? new UiTheme(Application.Current?.ActualThemeVariant != global::Avalonia.Styling.ThemeVariant.Dark);
+        RequestedThemeVariant = _theme.Variant;
+        Background = _theme.Panel;
+        Foreground = _theme.Text;
+        _msg.Foreground = _theme.Muted;
+        // Keep the record as SelectedItem for removal, but display only user-facing fields.
+        _factionList.ItemTemplate = new FuncDataTemplate<CustomFactionEntry>((entry, _) =>
+            EntryLabel($"{entry.Label}  ·  {entry.W} × {entry.H}"));
+        _regionList.ItemTemplate = new FuncDataTemplate<CustomRegionEntry>((entry, _) =>
+            EntryLabel(entry.Label == entry.Value ? entry.Label : $"{entry.Label}  ·  {entry.Value}"));
 
         var root = new Grid { RowDefinitions = new RowDefinitions("*,Auto"), Margin = new Thickness(14) };
         var tabs = new TabControl
@@ -40,6 +53,8 @@ internal sealed class CustomLibraryWindow : Window
                 new TabItem { Header = I18n.T(english, "地区 / 主题", "Regions"), Content = BuildRegionsTab() }
             }
         };
+        if (_theme.IsIndustrial)
+            foreach (var tab in tabs.Items.OfType<TabItem>()) tab.FontSize = 16;
         root.Children.Add(tabs);
         Grid.SetRow(_msg, 1);
         _msg.Margin = new Thickness(4, 8, 4, 0);
@@ -47,12 +62,31 @@ internal sealed class CustomLibraryWindow : Window
             _msg.Text = store.LastError;
         root.Children.Add(_msg);
         Content = root;
+        _theme.FrameDialog(this, "LIB");
         RefreshLists();
+    }
+
+    private static TextBlock EntryLabel(string text)
+    {
+        var label = new TextBlock { Text = text, TextTrimming = TextTrimming.CharacterEllipsis };
+        ToolTip.SetTip(label, text);
+        return label;
+    }
+
+    private void StyleActions(ListBox list, Button add, Button remove)
+    {
+        list.Background = _theme.InputBg;
+        list.Foreground = _theme.Text;
+        list.BorderBrush = _theme.Border;
+        list.BorderThickness = new(1);
+        if (!_theme.IsIndustrial) return;
+        _theme.StylePrimary(add);
+        _theme.StyleMedia(remove, danger: true);
     }
 
     private Control BuildFactionsTab()
     {
-        var labelBox = new TextBox { PlaceholderText = I18n.T(_english, "阵营名称", "Faction label"), Width = 200 };
+        var labelBox = _theme.PopupInput(I18n.T(_english, "阵营名称", "Faction label"), 200);
         var addBtn = new Button { Content = I18n.T(_english, "上传图片添加", "Upload & Add") };
         var delBtn = new Button { Content = I18n.T(_english, "删除选中", "Remove Selected") };
         addBtn.Click += async (_, _) =>
@@ -99,6 +133,7 @@ internal sealed class CustomLibraryWindow : Window
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 8, 0, 8), Children = { labelBox, addBtn, delBtn } };
         var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
         grid.Children.Add(row);
+        StyleActions(_factionList, addBtn, delBtn);
         Grid.SetRow(_factionList, 1);
         grid.Children.Add(_factionList);
         return grid;
@@ -112,8 +147,8 @@ internal sealed class CustomLibraryWindow : Window
             SelectedIndex = 1,
             ItemsSource = new[] { "VANGUARD", "GUARD", "DEFENDER", "SNIPER", "CASTER", "MEDIC", "SUPPORTER", "SPECIALIST" }
         };
-        var valBox = new TextBox { PlaceholderText = I18n.T(_english, "英文代码 (如 CHAIN MEDIC)", "Code (e.g. CHAIN MEDIC)"), Width = 155 };
-        var lblBox = new TextBox { PlaceholderText = I18n.T(_english, "显示名", "Display label"), Width = 115 };
+        var valBox = _theme.PopupInput(I18n.T(_english, "英文代码 (如 CHAIN MEDIC)", "Code (e.g. CHAIN MEDIC)"), 205);
+        var lblBox = _theme.PopupInput(I18n.T(_english, "显示名", "Display label"), 115);
         var iconBtn = new Button { Content = I18n.T(_english, "图标", "Icon") };
         var addBtn = new Button { Content = I18n.T(_english, "添加分支", "Add") };
         var delBtn = new Button { Content = I18n.T(_english, "删除选中", "Remove") };
@@ -165,9 +200,12 @@ internal sealed class CustomLibraryWindow : Window
             }
             catch (Exception ex) { _msg.Text = ex.GetBaseException().Message; }
         };
-        var row = new WrapPanel { Margin = new Thickness(0, 8, 0, 8), Children = { classBox, valBox, lblBox, iconBtn, addBtn, delBtn } };
+        var row = new WrapPanel { Margin = new Thickness(0, 8, 0, 8), ItemSpacing = 6, LineSpacing = 6,
+            Children = { classBox, valBox, lblBox, iconBtn, addBtn, delBtn } };
+        if (_theme.IsIndustrial) _theme.StyleMedia(iconBtn);
         var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
         grid.Children.Add(row);
+        StyleActions(_branchList, addBtn, delBtn);
         Grid.SetRow(_branchList, 1);
         grid.Children.Add(_branchList);
         return grid;
@@ -175,8 +213,8 @@ internal sealed class CustomLibraryWindow : Window
 
     private Control BuildRegionsTab()
     {
-        var valBox = new TextBox { PlaceholderText = I18n.T(_english, "地区值 (如 TALOS-II)", "Value (e.g. TALOS-II)"), Width = 180 };
-        var lblBox = new TextBox { PlaceholderText = I18n.T(_english, "显示名", "Label"), Width = 160 };
+        var valBox = _theme.PopupInput(I18n.T(_english, "地区值 (如 TALOS-II)", "Value (e.g. TALOS-II)"), 180);
+        var lblBox = _theme.PopupInput(I18n.T(_english, "显示名", "Label"), 160);
         var addBtn = new Button { Content = I18n.T(_english, "添加地区", "Add") };
         var delBtn = new Button { Content = I18n.T(_english, "删除选中", "Remove") };
         addBtn.Click += (_, _) =>
@@ -206,6 +244,7 @@ internal sealed class CustomLibraryWindow : Window
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 8, 0, 8), Children = { valBox, lblBox, addBtn, delBtn } };
         var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
         grid.Children.Add(row);
+        StyleActions(_regionList, addBtn, delBtn);
         Grid.SetRow(_regionList, 1);
         grid.Children.Add(_regionList);
         return grid;

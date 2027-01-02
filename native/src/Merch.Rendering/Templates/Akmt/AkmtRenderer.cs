@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Merch.Core;
@@ -9,8 +10,10 @@ namespace Merch.Rendering.Templates.Akmt;
 
 public static class AkmtRenderer
 {
-    private static readonly object AssetCacheGate = new();
-    private static readonly Dictionary<string, (SKBitmap Bitmap, SKRect AlphaBounds)> PackagePngCache = new(StringComparer.Ordinal);
+    // Package artwork shares an LRU across renderers, separate from portrait caches.
+    private static readonly BitmapDecodeCache PackagePngCache = new(maxEntries: 48, maxBytes: 128L << 20);
+    private sealed record BadgeInk(SKRect Bounds);
+    private static readonly ConditionalWeakTable<SKBitmap, BadgeInk> BadgeBounds = new();
 
     public static RenderResult Render(DocumentSnapshot doc, AkmtTemplatePackage pkg, string assetsRoot, FontEngine fonts,
         BitmapDecodeCache? images = null, bool previewOnly = false, int maxPreviewEdge = 0)
@@ -140,7 +143,7 @@ public static class AkmtRenderer
             front.Take(split).Where(layer => !IsPortrait(layer))));
         using var overlay = art.Surface(c => DrawLayerList(c, art, pkg, assetsRoot, fonts,
             front.Skip(split + 1).Where(layer => !IsPortrait(layer))));
-        var placement = new PreviewPortraitPlacement(def.Id, def.Width, def.Height);
+        var placement = StageElementPlacement.FrontPortrait(def);
         return new(Raster.GetBuffer(underlay), Raster.GetBuffer(overlay), null,
             doc.PortraitCanvasAligned ? placement.CanvasAligned() : placement);
     }
@@ -212,8 +215,8 @@ public static class AkmtRenderer
                     if (string.IsNullOrWhiteSpace(layer.Src)) break;
                     string key = layer.Src.Replace('\\', '/').TrimStart('/');
                     if (!pkg.Assets.TryGetValue(key, out var bytes)) break;
-                    var (maskBmp, _) = GetCachedPackagePng(pkg.Id, key, bytes);
-                    if (maskBmp is null) break;
+                    using var maskLease = GetCachedPackagePng(pkg.Id, key, bytes);
+                    var maskBmp = maskLease.Bitmap;
 
                     float rw = Math.Clamp(layer.W > 0 ? layer.W : w, 1, 8192);
                     float rh = Math.Clamp(layer.H > 0 ? layer.H : h, 1, 8192);
@@ -248,7 +251,7 @@ public static class AkmtRenderer
                             art.VerticalGradient(surface, dark, light);
                         }
                         using var maskPaint = new SKPaint { BlendMode = SKBlendMode.DstIn };
-                        lock (AssetCacheGate)
+                        lock (maskBmp)
                             Raster.PaintBitmap(surface, maskBmp, dst, maskPaint);
                     });
                     using var alphaPaint = alpha < 255 ? new SKPaint { Color = SKColors.White.WithAlpha(alpha) } : null;
@@ -274,13 +277,17 @@ public static class AkmtRenderer
                         break;
                     }
 
-                    var (cachedBmp, alphaBounds) = GetCachedPackagePng(pkg.Id, key, bytes);
-                    if (cachedBmp is null) break;
+                    using var imageLease = GetCachedPackagePng(pkg.Id, key, bytes);
+                    var cachedBmp = imageLease.Bitmap;
 
                     if (layer.BackBadgeTransform)
                     {
                         float cx = layer.PivotX > 0 ? layer.PivotX : dst.MidX;
                         float cy = layer.PivotY > 0 ? layer.PivotY : dst.MidY;
+                        SKRect alphaBounds;
+                        lock (cachedBmp)
+                            alphaBounds = BadgeBounds.GetValue(cachedBmp, static bmp =>
+                                new BadgeInk(TemplateArtwork.InkRect(bmp, SKRect.Create(0, 0, 1, 1)))).Bounds;
                         var ink = alphaBounds.IsEmpty
                             ? SKRect.Empty
                             : SKRect.Create(dst.Left + dst.Width * alphaBounds.Left, dst.Top + dst.Height * alphaBounds.Top,
@@ -293,14 +300,14 @@ public static class AkmtRenderer
                         canvas.Translate(-cx, -cy);
                         art.DrawTransformedLogo(canvas, cx, cy, ink, isBack, () =>
                         {
-                            lock (AssetCacheGate)
+                            lock (cachedBmp)
                                 Raster.PaintBitmap(canvas, cachedBmp, dst, paint);
                         });
                         canvas.Restore();
                     }
                     else
                     {
-                        lock (AssetCacheGate)
+                        lock (cachedBmp)
                             Raster.PaintBitmap(canvas, cachedBmp, dst, paint);
                     }
                     break;
@@ -323,12 +330,13 @@ public static class AkmtRenderer
                     float subSize = Math.Max(1f, (layer.SubFontSize > 0 ? layer.SubFontSize : layer.FontSize * 0.588f) * scaleMul);
                     float maxW = layer.MaxWidthPx > 0 ? layer.MaxWidthPx : w - layer.X;
 
-                    string fontPath = ResolveFontPath(string.IsNullOrWhiteSpace(layer.Font) ? TemplateArtwork.Bebas : layer.Font, pkg, assetsRoot);
-                    if (fontPath.Length == 0 || !File.Exists(fontPath)) break;
+                    var (fontPath, declaration) = ResolveFont(string.IsNullOrWhiteSpace(layer.Font) ? TemplateArtwork.Bebas : layer.Font, pkg, assetsRoot);
+                    if (!File.Exists(fontPath)) break;
+                    var axes = declaration is not null ? AkmtFontAxes.ForFace(fonts, fontPath, declaration, layer) : null;
                     var textColor = ResolveColorToken(layer.Color, doc, "#FFFFFF").WithAlpha(alpha);
 
                     ShapedRun ShapeName(string text, float size) => fonts.ShapeAndMeasure(text, fontPath, size,
-                        null, MathF.Round(layer.TrackingEm * size * 100f) / 100f / size);
+                        axes, MathF.Round(layer.TrackingEm * size * 100f) / 100f / size);
                     var mainRun = ShapeName(mainVal, mainSize);
                     var subRun = ShapeName(subVal, subSize);
                     float space = subVal.Length > 0 ? ShapeName(" ", mainSize).Width : 0f;
@@ -354,9 +362,11 @@ public static class AkmtRenderer
                     if (layer.Uppercase) value = value.ToUpperInvariant();
                     if (string.IsNullOrEmpty(value)) break;
 
-                    string fontPath = ResolveFontPath(layer.Font, pkg, assetsRoot);
-                    if (fontPath.Length == 0 || !File.Exists(fontPath)) break;
-                    FontAxisValue[]? axes = fontPath.Contains("Acumin", StringComparison.OrdinalIgnoreCase)
+                    var (fontPath, declaration) = ResolveFont(layer.Font, pkg, assetsRoot);
+                    if (!File.Exists(fontPath)) break;
+                    FontAxisValue[]? axes = declaration is not null
+                        ? AkmtFontAxes.ForFace(fonts, fontPath, declaration, layer)
+                        : fontPath.Contains("Acumin", StringComparison.OrdinalIgnoreCase)
                         ? [new("wght", layer.Weight), new("wdth", layer.WidthAxis), new("slnt", 0)]
                         : fontPath.Contains("MiSans", StringComparison.OrdinalIgnoreCase)
                             ? [new("wght", Math.Clamp(layer.Weight, 150f, 700f))]
@@ -364,14 +374,23 @@ public static class AkmtRenderer
                     float scaleMul = (layer.ScaleWithTextScale ?? true) ? doc.TextScale : 1f;
                     float fontSize = Math.Max(1f, layer.FontSize * scaleMul);
                     var lines = value.Replace("\r\n", "\n").Split('\n');
-                    if (layer.MaxWidthPx > 0)
+                    float maxWidth = layer.MaxWidthPx > 0 ? layer.MaxWidthPx : layer.TextBoxLineHeight.HasValue ? layer.W : 0f;
+                    if (maxWidth > 0)
                     {
                         float widest = lines.Max(ln => fonts.ShapeAndMeasure(ln, fontPath, fontSize, axes, layer.TrackingEm).Width);
-                        if (widest > layer.MaxWidthPx && widest > 0)
-                            fontSize = Math.Max(8f, fontSize * (layer.MaxWidthPx / widest));
+                        if (widest > maxWidth)
+                            fontSize = Math.Max(8f, fontSize * (maxWidth / widest));
                     }
                     var textColor = ResolveColorToken(layer.Color, doc, "#FFFFFF").WithAlpha(alpha);
-                    float lineH = fontSize * 1.15f;
+                    string align = (layer.Align ?? "left").ToLowerInvariant();
+                    float lineH = fontSize * (layer.TextBoxLineHeight is > 0 ? layer.TextBoxLineHeight.Value : 1.15f);
+                    float anchorX = layer.X;
+                    float baseline = layer.Y;
+                    if (layer.TextBoxLineHeight.HasValue)
+                    {
+                        anchorX += align == "center" ? layer.W / 2f : align == "right" ? layer.W : 0f;
+                        baseline += (layer.H - lines.Length * lineH) / 2f + fontSize * 0.82f;
+                    }
                     float renderedWidest = 0f;
                     canvas.Save();
                     if (MathF.Abs(layer.RotationDeg) > 0.01f)
@@ -384,13 +403,13 @@ public static class AkmtRenderer
                     {
                         var run = fonts.ShapeAndMeasure(lines[i], fontPath, fontSize, axes, layer.TrackingEm);
                         if (run.Width > renderedWidest) renderedWidest = run.Width;
-                        float drawX = (layer.Align ?? "left").ToLowerInvariant() switch
+                        float drawX = align switch
                         {
-                            "center" => layer.X - run.Width / 2f,
-                            "right" => layer.X - run.Width,
-                            _ => layer.X
+                            "center" => anchorX - run.Width / 2f,
+                            "right" => anchorX - run.Width,
+                            _ => anchorX
                         };
-                        fonts.DrawShapedText(canvas, run, drawX, layer.Y + i * lineH, textColor);
+                        fonts.DrawShapedText(canvas, run, drawX, baseline + i * lineH, textColor);
                     }
                     if (layer.AutoRule is { Enabled: true } rule && renderedWidest > 0)
                     {
@@ -449,33 +468,21 @@ public static class AkmtRenderer
         }
     }
 
-    private static (SKBitmap? Bitmap, SKRect AlphaBounds) GetCachedPackagePng(string pkgId, string key, byte[] bytes)
+    internal static BitmapDecodeCache.Lease GetCachedPackagePng(string pkgId, string key, byte[] bytes)
     {
-        string cacheKey = $"{pkgId}|{key}|{bytes.Length}|{Convert.ToHexString(SHA256.HashData(bytes))[..16]}";
-        lock (AssetCacheGate)
+        string cacheKey = $"{pkgId}|{key}|{bytes.Length}|{Convert.ToHexString(SHA256.HashData(bytes))}";
+        return PackagePngCache.GetOrDecode(cacheKey, (key, bytes), static asset =>
         {
-            if (PackagePngCache.TryGetValue(cacheKey, out var hit))
-                return hit;
-        }
-        var decoded = SKBitmap.Decode(bytes);
-        if (decoded is null) return (null, SKRect.Empty);
-        var bounds = TemplateArtwork.InkRect(decoded, SKRect.Create(0, 0, 1, 1));
-        lock (AssetCacheGate)
-        {
-            if (PackagePngCache.TryGetValue(cacheKey, out var existing))
-            {
-                decoded.Dispose();
-                return existing;
-            }
-            PackagePngCache[cacheKey] = (decoded, bounds);
-            while (PackagePngCache.Count > 48)
-            {
-                var first = PackagePngCache.First();
-                first.Value.Bitmap.Dispose();
-                PackagePngCache.Remove(first.Key);
-            }
-            return (decoded, bounds);
-        }
+            // Keep Skia's premultiplied package decode. Decode(byte[]) passes a null
+            // codec on invalid input, so check the codec before decoding the bitmap.
+            using var data = SKData.CreateCopy(asset.bytes);
+            using var codec = SKCodec.Create(data);
+            var bitmap = codec == null ? null : SKBitmap.Decode(codec);
+            if (bitmap == null)
+                throw new InvalidDataException($"无法解码模板图片 / Invalid template image: {asset.key}");
+            bitmap.SetImmutable();
+            return bitmap;
+        });
     }
 
     private static SKColor ResolveColorToken(string? token, DocumentSnapshot doc, string fallbackHex)
@@ -512,16 +519,37 @@ public static class AkmtRenderer
             _ => fallback
         };
 
-    private static string ResolveFontPath(string? font, AkmtTemplatePackage pkg, string assetsRoot)
+    private static (string Path, AkmtFontSpec? Declaration) ResolveFont(string? font, AkmtTemplatePackage pkg, string assetsRoot)
     {
-        if (string.IsNullOrWhiteSpace(font))
-            return Path.Combine(assetsRoot, "fonts", "MiSansVF.ttf");
+        string fallback = Path.Combine(assetsRoot, "fonts", "MiSansVF.ttf");
+        if (string.IsNullOrWhiteSpace(font)) return (fallback, null);
 
-        // Package-bundled font ALWAYS takes priority over built-in fonts with the same filename.
-        // Cache by SHA-256 content hash so different packages never collide or serve stale fonts.
-        string key = font.Replace('\\', '/').TrimStart('/');
-        if (!pkg.Assets.TryGetValue(key, out var bytes))
-            pkg.Assets.TryGetValue("fonts/" + Path.GetFileName(key), out bytes);
+        string key = NormalizeFontPath(font);
+        AkmtFontSpec? declaration = null;
+        byte[]? bytes = null;
+        foreach (var face in pkg.Manifest.Fonts)
+        {
+            if (!string.Equals(font, face.Family, StringComparison.OrdinalIgnoreCase)) continue;
+            string asset = NormalizeFontPath(face.Asset);
+            if (!asset.StartsWith("fonts/", StringComparison.OrdinalIgnoreCase)) asset = "fonts/" + asset;
+            if (!pkg.Assets.TryGetValue(asset, out bytes) || bytes.Length == 0) continue;
+            key = asset;
+            declaration = face;
+            break;
+        }
+
+        if (declaration is null && !pkg.Assets.TryGetValue(key, out bytes)
+            && !pkg.Assets.TryGetValue("fonts/" + Path.GetFileName(key), out bytes))
+        {
+            var matches = pkg.Assets.Where(entry =>
+                entry.Key.StartsWith("fonts/", StringComparison.OrdinalIgnoreCase)
+                && Path.GetExtension(entry.Key).ToLowerInvariant() is ".otf" or ".ttf"
+                && string.Equals(Path.GetFileNameWithoutExtension(entry.Key), key, StringComparison.OrdinalIgnoreCase))
+                .Take(2).ToArray();
+            if (matches.Length == 1) (key, bytes) = (matches[0].Key, matches[0].Value);
+        }
+
+        // Package fonts take priority. Hash the bytes to keep cached files from different packages distinct.
         if (bytes is { Length: > 0 })
         {
             string ext = Path.GetExtension(key).ToLowerInvariant();
@@ -544,12 +572,17 @@ public static class AkmtRenderer
                 File.WriteAllBytes(tmp, bytes);
                 File.Move(tmp, cachePath, overwrite: true);
             }
-            return cachePath;
+            return (cachePath, declaration);
         }
 
         string builtin = Path.Combine(assetsRoot, "fonts", Path.GetFileName(font));
-        if (File.Exists(builtin)) return builtin;
-        return Path.Combine(assetsRoot, "fonts", "MiSansVF.ttf");
+        return (File.Exists(builtin) ? builtin : fallback, null);
+    }
+
+    private static string NormalizeFontPath(string path)
+    {
+        string normalized = path.Trim().Replace('\\', '/').TrimStart('/');
+        return normalized.StartsWith("./", StringComparison.Ordinal) ? normalized[2..] : normalized;
     }
 
     private static SKColor ParseSafeColor(string? hex, string fallback)

@@ -1,4 +1,4 @@
-﻿using Merch.Core;
+using Merch.Core;
 using SkiaSharp;
 
 namespace Merch.Rendering;
@@ -6,10 +6,11 @@ namespace Merch.Rendering;
 public static class CutoutRaster
 {
     public static SKBitmap BuildMask(int width, int height, float sx, float sy,
-        PortraitMask mask, SKRect? frame = null)
+        PortraitMask mask, SKRect? frame = null, float offsetX = 0, float offsetY = 0)
     {
         using var element = new SKBitmap(width, height, SKColorType.Alpha8, SKAlphaType.Premul);
         using var shapeCanvas = new SKCanvas(element);
+        shapeCanvas.Translate(offsetX, offsetY);
         using var white = new SKPaint { Color = SKColors.White, IsAntialias = true };
         using var blend = new SKPaint();
         var alpha = Raster.Draw(width, height, canvas =>
@@ -17,11 +18,12 @@ public static class CutoutRaster
             if (mask.StartOpaque)
                 canvas.Clear(SKColors.White);
             else if (mask.UseDefaultFrame && frame is { } box)
-                canvas.DrawRect(new SKRect(box.Left * sx, box.Top * sy, box.Right * sx, box.Bottom * sy), white);
+                canvas.DrawRect(new SKRect(box.Left * sx + offsetX, box.Top * sy + offsetY,
+                    box.Right * sx + offsetX, box.Bottom * sy + offsetY), white);
 
             foreach (var shape in mask.Shapes)
             {
-                if (!shape.Closed || shape.Points.Count < 3) continue;
+                if (shape.Hidden || !shape.Closed || shape.Points.Count < 3) continue;
                 shapeCanvas.Clear(SKColors.Transparent);
                 using var path = new SKPath();
                 var first = shape.Points[0];
@@ -58,21 +60,37 @@ public static class CutoutRaster
         return Raster.Draw(width, height, canvas => canvas.DrawBitmap(alpha, 0, 0, paint));
     }
 
-    public static void DrawSource(SKCanvas canvas, SKBitmap source, SKRect rect, float rotation, bool flipH, bool flipV)
+    // Clip after the local transform so the crop follows the image, not the document mask.
+    internal static void ClipPortrait(SKCanvas canvas, SKRect target, PortraitCrop? crop)
+    {
+        if (crop is not { IsValid: true }) return;
+        canvas.ClipRect(new SKRect((float)(target.Left + crop.Left * target.Width),
+            (float)(target.Top + crop.Top * target.Height), (float)(target.Left + crop.Right * target.Width),
+            (float)(target.Top + crop.Bottom * target.Height)), SKClipOperation.Intersect, true);
+    }
+
+    public static void DrawSource(SKCanvas canvas, SKBitmap source, SKRect rect, float rotation, bool flipH, bool flipV,
+        PortraitCrop? crop = null) => DrawSource(canvas, source, rect, rotation, flipH, flipV, crop, SKFilterMode.Linear);
+
+    public static void DrawSource(SKCanvas canvas, SKBitmap source, SKRect rect, float rotation, bool flipH, bool flipV,
+        PortraitCrop? crop, SKFilterMode filter)
     {
         canvas.Save();
         canvas.Translate(rect.MidX, rect.MidY);
         canvas.RotateDegrees(rotation);
         canvas.Scale(flipH ? -1 : 1, flipV ? -1 : 1);
-        Raster.PaintBitmap(canvas, source, SKRect.Create(-rect.Width / 2, -rect.Height / 2, rect.Width, rect.Height));
+        var target = SKRect.Create(-rect.Width / 2, -rect.Height / 2, rect.Width, rect.Height);
+        ClipPortrait(canvas, target, crop);
+        using var image = SKImage.FromBitmap(source);
+        canvas.DrawImage(image, target, new SKSamplingOptions(filter));
         canvas.Restore();
     }
 
     public static (RgbaBuffer Character, RgbaBuffer? Background) Bake(SKBitmap source, int width, int height,
         SKRect placement, PortraitMask? mask, SKRect? frame = null, float rotation = 0,
-        bool flipH = false, bool flipV = false, bool includeBackground = true)
+        bool flipH = false, bool flipV = false, bool includeBackground = true, PortraitCrop? crop = null)
     {
-        using var bitmap = Raster.Draw(width, height, canvas => DrawSource(canvas, source, placement, rotation, flipH, flipV));
+        using var bitmap = Raster.Draw(width, height, canvas => DrawSource(canvas, source, placement, rotation, flipH, flipV, crop));
         var background = includeBackground ? Raster.GetBuffer(bitmap) : null;
         if (mask is not null)
         {

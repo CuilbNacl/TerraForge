@@ -46,6 +46,20 @@ public sealed class PairedExportRollbackException : IOException
 
 public static class PairedExportWriter
 {
+    public static void GuardSource(string? destination, params string?[] sources)
+    {
+        if (string.IsNullOrWhiteSpace(destination)) return;
+        var target = Path.GetFullPath(destination);
+        var identity = File.Exists(target) ? TryGetFileIdentity(target) : null;
+        foreach (var source in sources)
+        {
+            if (string.IsNullOrWhiteSpace(source)) continue;
+            if (string.Equals(target, Path.GetFullPath(source), StringComparison.OrdinalIgnoreCase) ||
+                identity is { HasKernelFileId: true } && TryGetFileIdentity(source) == identity)
+                throw new IOException("输出路径与原始素材相同，请另存为新文件。 / Choose a different file to preserve the original.");
+        }
+    }
+
     private readonly record struct FileIdentity(uint VolumeSerial, uint FileIndexHigh, uint FileIndexLow, long CreationUtcTicks, bool HasKernelFileId);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -347,6 +361,112 @@ public static class PairedExportWriter
                     unrecovered, preservedBackups, ex);
             }
             throw;
+        }
+    }
+
+    // Stage every stream before publishing any output. Atomic per file, with compensating
+    // rollback across files (including outputs in different directories or volumes).
+    public static void WriteBatch(IEnumerable<(string Path, Action<Stream> Write)> outputs)
+    {
+        var names = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var items = new List<BatchItem>();
+        foreach (var (path, write) in outputs)
+        {
+            // Windows can silently trim the last component during normalization.
+            if (string.IsNullOrWhiteSpace(path) || path.TrimEnd() != path || path.EndsWith('.'))
+                throw new IOException($"Invalid output file: {path}");
+            var target = Path.GetFullPath(path);
+            if (!names.Add(target)) throw new ArgumentException($"Duplicate output path: {target}");
+            var name = Path.GetFileName(target);
+            if (string.IsNullOrWhiteSpace(name) ||
+                name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || Directory.Exists(target))
+                throw new IOException($"Invalid output file: {target}");
+            var dir = Path.GetDirectoryName(target);
+            if (!Directory.Exists(dir)) throw new DirectoryNotFoundException($"Export directory does not exist: {dir}");
+            if (File.Exists(target)) RejectReparsePoint(target);
+            var prefix = Path.Combine(dir, $".tf-export-{Guid.NewGuid():N}");
+            items.Add(new(target, write, TryGetStamp(target), prefix + ".tmp", prefix + ".bak"));
+        }
+
+        try
+        {
+            foreach (var item in items) item.Stage();
+            foreach (var item in items) item.Commit();
+        }
+        catch (Exception error)
+        {
+            var failed = new List<string>();
+            var backups = new List<string>();
+            for (int i = items.Count - 1; i >= 0; i--)
+            {
+                var item = items[i];
+                if (item.Rollback()) continue;
+                failed.Add(item.Target);
+                if (File.Exists(item.Backup)) backups.Add(item.Backup);
+            }
+            if (failed.Count > 0)
+                throw new PairedExportRollbackException(
+                    $"{error.Message} Could not roll back: {string.Join(", ", failed)}. Preserved backups: {string.Join(", ", backups)}",
+                    failed, backups, error);
+            throw;
+        }
+        finally
+        {
+            foreach (var item in items) item.RemoveTemp();
+        }
+        foreach (var item in items) if (item.Original != null) TryDeleteFile(item.Backup);
+    }
+
+    private sealed record BatchItem(string Target, Action<Stream> Write, ExistingTargetStamp? Original, string Temp, string Backup)
+    {
+        private bool _created, _published, _replacing;
+        private ExistingTargetStamp _staged;
+        private FileIdentity? _identity;
+
+        public void Stage()
+        {
+            long length;
+            using (var stream = new FileStream(Temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536))
+            {
+                _created = true;
+                Write(stream);
+                stream.Flush(flushToDisk: true);
+                length = stream.Length;
+            }
+            _staged = TryGetStamp(Temp) ?? throw new IOException($"Missing temporary output for {Target}");
+            if (length == 0 || length != _staged.Length) throw new IOException($"Incomplete output for {Target}");
+            _identity = TryGetFileIdentity(Temp) ?? throw new IOException($"Cannot identify temporary output for {Target}");
+        }
+
+        public void Commit()
+        {
+            if (TryGetFileIdentity(Temp) != _identity || TryGetStamp(Temp) != _staged)
+                throw new IOException($"Temporary output changed during export: {Target}");
+            if (TryGetStamp(Target) != Original) throw new IOException($"Output changed during export: {Target}");
+            if (Original != null)
+            {
+                RejectReparsePoint(Target);
+                _replacing = true;
+                File.Replace(Temp, Target, Backup, ignoreMetadataErrors: true);
+            }
+            else File.Move(Temp, Target, overwrite: false);
+            _published = true;
+            if (Original != null) VerifyBackupMatchesConfirmed(Backup, Original, Target);
+        }
+
+        public bool Rollback()
+        {
+            // ReplaceFile can move the old file to the backup before reporting a failure.
+            if (!_published) return !_replacing || !File.Exists(Backup) || TryRestoreBackupWithoutDeletingForeign(Backup, Target);
+            if (Original != null && !File.Exists(Backup)) return false;
+            if (!TryDeleteOwnFileWithRetry(Target, _staged.ContentSha256, _identity)) return false;
+            return Original == null || TryRestoreBackupWithoutDeletingForeign(Backup, Target);
+        }
+
+        public void RemoveTemp()
+        {
+            if (_created && !_published && (_identity == null || TryGetFileIdentity(Temp) == _identity))
+                TryDeleteFile(Temp);
         }
     }
 

@@ -1,19 +1,23 @@
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 using Merch.Core;
 using SkiaSharp;
 
+[assembly: InternalsVisibleTo("Merch.Tests")]
+
 namespace Merch.Rendering;
 
 /// <summary>
-/// Thread-safe bounded LRU cache of decoded RGBA8888 unpremultiplied raster bitmaps.
+/// Thread-safe bounded LRU cache. Portrait decodes use unpremultiplied RGBA8888,
+/// while package artwork keeps Skia's native pixel format.
 /// Supports streaming row-by-row downsampling via SKCodec so 20000×20000 PNG/JPG files
 /// decode directly into a crisp proxy (~16–36 MiB) without ever allocating 1.53 GiB!
 /// </summary>
 public sealed class BitmapDecodeCache : IDisposable
 {
-    private const int MaxEntries = 8;
-    private const long MaxBytes = 320L * 1024 * 1024;
+    private readonly int _maxEntries;
+    private readonly long _maxBytes;
     private const long MaxFallbackDecodeBytes = 1900L * 1024 * 1024; // Safety guard against pathological bombs
 
     internal sealed class Entry
@@ -100,82 +104,62 @@ public sealed class BitmapDecodeCache : IDisposable
     private long _totalBytes;
     private bool _disposed;
 
+    public BitmapDecodeCache() : this(8, 320L * 1024 * 1024) { }
+
+    internal BitmapDecodeCache(int maxEntries, long maxBytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxEntries);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
+        _maxEntries = maxEntries;
+        _maxBytes = maxBytes;
+    }
+
     public Lease Decode(ImmutableMediaBytes asset, string errorMessage = "The image could not be decoded.",
         string? cacheKey = null, int maxEdge = 0)
     {
-        int effectiveCap = maxEdge > 0 ? maxEdge : 0;
-        string baseKey = !string.IsNullOrEmpty(cacheKey)
-            ? cacheKey
-            : $"mb:{asset.AssetId}";
-        string key = $"{baseKey}:e{effectiveCap}";
-
-        if (TryGetCached(key, out var cached))
-            return cached;
-
-        var keyLock = AcquireInflightLock(key);
-        try
+        int effectiveCap = Math.Max(0, maxEdge);
+        string baseKey = !string.IsNullOrEmpty(cacheKey) ? cacheKey : $"mb:{asset.AssetId}";
+        return GetOrDecode($"{baseKey}:e{effectiveCap}", (asset, effectiveCap, errorMessage), static args =>
         {
-            lock (keyLock.Gate)
-            {
-                if (TryGetCached(key, out cached))
-                    return cached;
-
-                _decodeConcurrency.Wait();
-                try
-                {
-                    using var stream = asset.OpenReadStream();
-                    var bitmap = DecodeStreamBounded(stream, effectiveCap, errorMessage);
-                    return StoreAndLease(key, bitmap);
-                }
-                finally
-                {
-                    _decodeConcurrency.Release();
-                }
-            }
-        }
-        finally
-        {
-            ReleaseInflightLock(key, keyLock);
-        }
+            using var stream = args.asset.OpenReadStream();
+            return DecodeStreamBounded(stream, args.effectiveCap, args.errorMessage);
+        });
     }
 
     public Lease Decode(ReadOnlyMemory<byte> encoded, string errorMessage = "The image could not be decoded.",
         string? cacheKey = null, int maxEdge = 0)
     {
-        int effectiveCap = maxEdge > 0 ? maxEdge : 0;
+        int effectiveCap = Math.Max(0, maxEdge);
         string baseKey = !string.IsNullOrEmpty(cacheKey)
             ? cacheKey
             : $"{encoded.Length}:{Convert.ToHexString(SHA256.HashData(encoded.Span))}";
-        string key = $"{baseKey}:e{effectiveCap}";
+        return GetOrDecode($"{baseKey}:e{effectiveCap}", (encoded, effectiveCap, errorMessage), static args =>
+        {
+            using var stream = new MemoryStream(args.encoded.ToArray(), writable: false);
+            return DecodeStreamBounded(stream, args.effectiveCap, args.errorMessage);
+        });
+    }
 
-        if (TryGetCached(key, out var cached))
-            return cached;
-
+    // Only successful decodes enter the LRU. The first reference is acquired
+    // under the cache lock, so even immediate eviction cannot invalidate a lease.
+    internal Lease GetOrDecode<T>(string key, T source, Func<T, SKBitmap> decode)
+    {
+        if (TryGetCached(key, out var cached)) return cached;
         var keyLock = AcquireInflightLock(key);
         try
         {
             lock (keyLock.Gate)
             {
-                if (TryGetCached(key, out cached))
-                    return cached;
-
+                if (TryGetCached(key, out cached)) return cached;
                 _decodeConcurrency.Wait();
                 try
                 {
-                    using var stream = new MemoryStream(encoded.ToArray(), writable: false);
-                    var bitmap = DecodeStreamBounded(stream, effectiveCap, errorMessage);
-                    return StoreAndLease(key, bitmap);
+                    return StoreAndLease(key, decode(source));
                 }
-                finally
-                {
-                    _decodeConcurrency.Release();
-                }
+                finally { _decodeConcurrency.Release(); }
             }
         }
-        finally
-        {
-            ReleaseInflightLock(key, keyLock);
-        }
+        finally { ReleaseInflightLock(key, keyLock); }
     }
 
     public Lease DecodeFile(string path, string cacheKey, int maxEdge = 0, string errorMessage = "The image could not be decoded.")
@@ -441,6 +425,45 @@ public sealed class BitmapDecodeCache : IDisposable
             }
         }
         bitmap.NotifyPixelsChanged();
+    }
+
+    internal static string PortraitKey(DocumentSnapshot doc) => doc.PortraitAsset.IsEmpty
+        ? $"pf:{doc.PortraitRevision}:{doc.PortraitFilePath}:{doc.ExpectedPortraitToken}"
+        : $"mb:{doc.PortraitAsset.AssetId}";
+
+    internal (SKBitmap Bitmap, int NaturalWidth, int NaturalHeight) CopyForEditing(DocumentSnapshot doc, int maxEdge)
+    {
+        const string error = "The portrait could not be decoded.";
+        if (maxEdge < 1) throw new ArgumentOutOfRangeException(nameof(maxEdge));
+        // Keep a verified read lock through the cache lookup, including on hits. Without
+        // an expected content token a sampled file stamp alone is insufficient for editing.
+        if (doc.PortraitAsset.IsEmpty && doc.ExpectedPortraitToken is null)
+        {
+            var raw = DecodeFileBoundedWithDimensions(doc.PortraitFilePath!, maxEdge, true, error);
+            return (raw.Bitmap, raw.NaturalWidth, raw.NaturalHeight);
+        }
+        using Stream source = doc.PortraitAsset.IsEmpty
+            ? PortraitSourceValidator.OpenVerified(doc.PortraitFilePath!, doc.ExpectedPortraitToken)
+            : doc.PortraitAsset.OpenReadStream();
+        using var probe = SKCodec.Create(new NonClosingStream(source)) ?? throw new InvalidDataException(error);
+        var info = probe.Info;
+        if (info.Width <= 0 || info.Height <= 0) throw new InvalidDataException(error);
+        string key = PortraitKey(doc);
+        using var lease = doc.PortraitAsset.IsEmpty
+            ? DecodeFile(doc.PortraitFilePath!, key, maxEdge, error)
+            : Decode(doc.PortraitAsset, error, key, maxEdge);
+        // Alpha adjustments, mip construction and disposal belong exclusively to the editor.
+        // SKBitmap.Copy can round semi-transparent RGB through premultiplication.
+        var rawBitmap = lease.Bitmap;
+        var copy = new SKBitmap(rawBitmap.Info, rawBitmap.RowBytes);
+        try
+        {
+            var target = copy.GetPixelSpan();
+            rawBitmap.GetPixelSpan().CopyTo(MemoryMarshal.CreateSpan(ref MemoryMarshal.GetReference(target), target.Length));
+            copy.NotifyPixelsChanged();
+            return (copy, info.Width, info.Height);
+        }
+        catch { copy.Dispose(); throw; }
     }
 
     public static (SKBitmap Bitmap, int NaturalWidth, int NaturalHeight) DecodeStreamBoundedWithDimensions(
@@ -751,7 +774,7 @@ public sealed class BitmapDecodeCache : IDisposable
         long bytes = (long)bitmap.RowBytes * bitmap.Height;
         lock (_gate)
         {
-            if (_disposed || bytes > MaxBytes)
+            if (_disposed || bytes > _maxBytes)
                 return new Lease(bitmap);
 
             if (_map.TryGetValue(key, out var race))
@@ -780,7 +803,7 @@ public sealed class BitmapDecodeCache : IDisposable
 
     private void EvictIfNeeded()
     {
-        while ((_map.Count > MaxEntries || _totalBytes > MaxBytes) && _lru.Last is { } tail)
+        while ((_map.Count > _maxEntries || _totalBytes > _maxBytes) && _lru.Last is { } tail)
         {
             string victimKey = tail.Value;
             _lru.RemoveLast();

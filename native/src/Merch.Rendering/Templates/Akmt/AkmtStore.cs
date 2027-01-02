@@ -31,37 +31,75 @@ public sealed class AkmtStore
         return _packages.TryGetValue(key, out var pkg) ? pkg : null;
     }
 
-    public AkmtTemplatePackage ImportPackage(string sourcePath, PortablePaths paths)
+    public sealed class ImportPlan
     {
-        var pkg = LoadPackageFile(sourcePath, installed: true);
+        internal ImportPlan(AkmtTemplatePackage candidate, AkmtTemplatePackage? previous) =>
+            (Candidate, Previous) = (candidate, previous);
+
+        public AkmtTemplatePackage Candidate { get; }
+        public AkmtTemplatePackage? Previous { get; }
+        public bool Identical => Previous != null && Previous.ArchiveDigest == Candidate.ArchiveDigest;
+        public bool RequiresConfirmation => Previous != null && !Identical;
+    }
+
+    public ImportPlan PrepareImport(string sourcePath)
+    {
+        var candidate = LoadPackageFile(sourcePath);
+        return new(candidate, TryGet(candidate.Id));
+    }
+
+    public AkmtTemplatePackage ImportPackage(string sourcePath, PortablePaths paths) =>
+        CommitImport(PrepareImport(sourcePath), paths);
+
+    public AkmtTemplatePackage CommitImport(ImportPlan plan, PortablePaths paths, bool confirmReplacement = false)
+    {
+        var candidate = plan.Candidate;
+        var previous = plan.Previous;
+        if (!ReferenceEquals(TryGet(candidate.Id), previous))
+            throw new IOException("模板已变化，请重新导入。 / Template changed. Retry the import.");
+        if (plan.RequiresConfirmation && !confirmReplacement)
+            throw new InvalidOperationException("Template replacement requires confirmation.");
+        if (plan.Identical && previous is { IsInstalled: true } && File.Exists(previous.SourcePath))
+        {
+            VerifyInstalled(previous);
+            return previous;
+        }
+
         string installedDir = Path.Combine(paths.UserData, "templates");
         Directory.CreateDirectory(installedDir);
-        string destPath = Path.Combine(installedDir, BuildUniqueFileName(pkg.Id));
+        // A scanned installation may have a nonstandard name. Replace that exact file
+        // so a second copy cannot win the next startup scan.
+        string destPath = previous is { IsInstalled: true } ? previous.SourcePath
+            : Path.Combine(installedDir, BuildUniqueFileName(candidate.Id));
         string tmpPath = destPath + ".tmp-" + Guid.NewGuid().ToString("N");
         try
         {
-            File.Copy(sourcePath, tmpPath, overwrite: true);
-            // Re-validate the exact staged copy (eliminates TOCTOU if source changes between parse and copy).
+            File.Copy(candidate.SourcePath, tmpPath);
             var validated = LoadPackageFile(tmpPath, installed: true);
-            if (!string.Equals(validated.Id, pkg.Id, StringComparison.OrdinalIgnoreCase))
-                throw new IOException($"Template ID changed during import ('{pkg.Id}' -> '{validated.Id}').");
-            if (File.Exists(destPath))
+            if (validated.ArchiveDigest != candidate.ArchiveDigest || validated.Id != candidate.Id)
+                throw new IOException("导入文件已变化，请重试。 / The import file changed. Please retry.");
+            if (previous is { IsInstalled: true } && !plan.Identical)
             {
-                var existing = LoadPackageFile(destPath, installed: true);
-                if (!string.Equals(existing.Id, validated.Id, StringComparison.OrdinalIgnoreCase))
-                    throw new IOException($"Template file collision with existing ID '{existing.Id}'.");
+                VerifyInstalled(previous);
+                string backups = Path.Combine(paths.UserData, "template-backups");
+                Directory.CreateDirectory(backups);
+                string backup = Path.Combine(backups, $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}-{BuildUniqueFileName(previous.Id)}");
+                File.Replace(tmpPath, destPath, backup);
             }
-            File.Move(tmpPath, destPath, overwrite: true);
-            pkg = validated;
+            else
+            {
+                // A new install or a missing identical copy. Do not clobber a file
+                // that appeared after inspection.
+                File.Move(tmpPath, destPath);
+            }
+            var installed = validated with { Id = previous?.Id ?? validated.Id, SourcePath = destPath };
+            _packages[installed.Id] = installed;
+            return installed;
         }
         finally
         {
-            if (File.Exists(tmpPath))
-                File.Delete(tmpPath);
+            if (File.Exists(tmpPath)) File.Delete(tmpPath);
         }
-        var installed = pkg with { SourcePath = destPath, IsInstalled = true };
-        _packages[installed.Id] = installed;
-        return installed;
     }
 
     public bool RemoveInstalled(string id)
@@ -103,7 +141,15 @@ public sealed class AkmtStore
         }
     }
 
-    public static AkmtTemplatePackage LoadPackageFile(string path, bool installed = false)
+    // Compare against the loaded bytes without decompressing another full package.
+    private static void VerifyInstalled(AkmtTemplatePackage previous)
+    {
+        using var stream = OpenPackageFile(previous.SourcePath);
+        if (Convert.ToHexString(SHA256.HashData(stream)) != previous.ArchiveDigest)
+            throw new IOException("已安装的模板已变化，请重新加载。 / Installed template changed. Reload it first.");
+    }
+
+    private static FileStream OpenPackageFile(string path)
     {
         var info = new FileInfo(path);
         if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0)
@@ -111,8 +157,15 @@ public sealed class AkmtStore
         if (info.Length <= 0 || info.Length > MaxArchiveBytes)
             throw new InvalidDataException($"Template package size out of range: {info.Length} bytes.");
 
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        return LoadPackageStream(stream, path, installed);
+        return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+    }
+
+    public static AkmtTemplatePackage LoadPackageFile(string path, bool installed = false)
+    {
+        using var stream = OpenPackageFile(path);
+        var package = LoadPackageStream(stream, path, installed);
+        stream.Position = 0;
+        return package with { ArchiveDigest = Convert.ToHexString(SHA256.HashData(stream)) };
     }
 
     public static AkmtTemplatePackage LoadPackageStream(Stream stream, string sourcePath, bool installed = false)
@@ -212,6 +265,8 @@ public sealed class AkmtStore
         if (root.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("manifest.json root must be an object.");
 
+        var fonts = ReadFontDeclarations(root);
+
         // Support v1.6 schemaVersion:1 manifests (meta / canvas / sides / fields / outputs.promo).
         if (root.TryGetProperty("meta", out var meta) && root.TryGetProperty("canvas", out var canvas))
         {
@@ -224,10 +279,11 @@ public sealed class AkmtStore
             float thick = canvas.TryGetProperty("thicknessMm", out var tEl) ? tEl.GetSingle() : 4f;
 
             var layers = new List<AkmtLayerSpec>();
+            var fields = ReadV1Fields(root);
             if (root.TryGetProperty("sides", out var sides))
             {
-                ConvertV1Side(sides, "front", w, h, layers);
-                ConvertV1Side(sides, "back", w, h, layers);
+                ConvertV1Side(sides, "front", w, h, fields, layers);
+                ConvertV1Side(sides, "back", w, h, fields, layers);
             }
 
             AkmtPromoSpec? promo = null;
@@ -245,15 +301,53 @@ public sealed class AkmtStore
             return new AkmtManifest
             {
                 Id = id, Name = name, Version = ver, Width = w, Height = h, Dpi = dpi, ThicknessMm = thick,
-                Layers = layers, Promo = promo
+                StudioPreset = root.TryGetProperty("cutline", out var cutline)
+                    && string.Equals(ReadString(cutline, "mode")?.Trim(), "preset", StringComparison.OrdinalIgnoreCase)
+                    ? ReadString(cutline, "presetId")?.Trim().ToLowerInvariant() ?? "pass1" : null,
+                Fonts = fonts, Layers = layers, Promo = promo
             };
         }
 
-        return JsonSerializer.Deserialize<AkmtManifest>(jsonBytes)
+        var legacy = JsonSerializer.Deserialize<AkmtManifest>(jsonBytes)
             ?? throw new InvalidDataException("Invalid manifest.json.");
+        return legacy with { Fonts = fonts };
     }
 
-    private static void ConvertV1Side(JsonElement sides, string sideName, int canvasW, int canvasH, List<AkmtLayerSpec> dest)
+    private static IReadOnlyList<AkmtFontSpec> ReadFontDeclarations(JsonElement root)
+    {
+        var result = new List<AkmtFontSpec>();
+        if (!root.TryGetProperty("fonts", out var fonts) || fonts.ValueKind != JsonValueKind.Array) return result;
+        foreach (var font in fonts.EnumerateArray())
+        {
+            string? family = ReadString(font, "family")?.Trim();
+            string? asset = ReadString(font, "asset")?.Trim();
+            if (string.IsNullOrEmpty(family) || string.IsNullOrEmpty(asset)) continue;
+            result.Add(new(family, asset, ReadString(font, "weight"), ReadString(font, "stretch")));
+        }
+        return result;
+    }
+
+    private static Dictionary<string, JsonElement> ReadV1Fields(JsonElement root)
+    {
+        var result = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        if (!root.TryGetProperty("fields", out var fields) || fields.ValueKind != JsonValueKind.Array) return result;
+        foreach (var field in fields.EnumerateArray())
+        {
+            if (ReadString(field, "id") is { Length: > 0 } id) result.TryAdd(id, field);
+        }
+        return result;
+    }
+
+    private static string? ReadString(JsonElement el, string key) =>
+        el.ValueKind == JsonValueKind.Object && el.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() : null;
+
+    private static float ReadNumber(JsonElement el, string key, float fallback) =>
+        el.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetSingle(out float n) && float.IsFinite(n)
+            ? n : fallback;
+
+    private static void ConvertV1Side(JsonElement sides, string sideName, int canvasW, int canvasH,
+        Dictionary<string, JsonElement> fields, List<AkmtLayerSpec> dest)
     {
         if (!sides.TryGetProperty(sideName, out var arr) || arr.ValueKind != JsonValueKind.Array) return;
         foreach (var el in arr.EnumerateArray())
@@ -294,22 +388,31 @@ public sealed class AkmtStore
             }
             string? src = el.TryGetProperty("asset", out var aEl) ? aEl.GetString()
                 : el.TryGetProperty("src", out var sEl) ? sEl.GetString() : null;
+            string? textFieldId = ReadString(el, "textFieldId");
+            var field = textFieldId is not null ? fields.GetValueOrDefault(textFieldId) : default;
+            string? colorFieldId = mapped == "text" ? ReadString(el, "colorFieldId") : null;
+            var colorField = colorFieldId is not null ? fields.GetValueOrDefault(colorFieldId) : default;
+            float fontSize = ReadNumber(el, "fontSizePx", 48f);
             dest.Add(new AkmtLayerSpec
             {
                 Type = mapped,
                 Name = el.TryGetProperty("name", out var nmEl) ? nmEl.GetString() ?? "" : "",
                 Side = sideName,
                 Src = src,
-                Color = el.TryGetProperty("fixedColor", out var fcEl) ? fcEl.GetString() : el.TryGetProperty("tintFixedColor", out var tcEl) ? tcEl.GetString() : null,
+                Color = ReadString(colorField, "defaultValue") ?? ReadString(el, "fixedColor") ?? ReadString(el, "tintFixedColor"),
                 X = x, Y = y, W = w, H = h, Opacity = opacity,
-                Font = el.TryGetProperty("fontFamily", out var ffEl) ? ffEl.GetString() : null,
-                FontSize = el.TryGetProperty("fontSizePx", out var fsEl) && fsEl.ValueKind == JsonValueKind.Number ? fsEl.GetSingle() : 48f,
+                Font = ReadString(field, "defaultFont") ?? ReadString(el, "fontFamily"),
+                DefaultText = mapped == "text" ? ReadString(field, "defaultValue") : null,
+                FontSize = fontSize,
                 Weight = ReadFontWeight(el),
+                WidthAxis = AkmtFontAxes.ReadStretch(ReadString(el, "fontStretch")),
+                TrackingEm = mapped == "text" && fontSize > 0 ? ReadNumber(el, "letterSpacingPx", 0f) / fontSize : 0f,
+                TextBoxLineHeight = mapped == "text" ? ReadNumber(el, "lineHeight", 1.15f) : null,
                 Align = el.TryGetProperty("align", out var alEl) ? alEl.GetString() ?? "left" : "left",
                 Uppercase = el.TryGetProperty("uppercase", out var ucEl) && ucEl.ValueKind == JsonValueKind.True,
                 RotationDeg = el.TryGetProperty("rotationDeg", out var rdEl) && rdEl.ValueKind == JsonValueKind.Number ? rdEl.GetSingle() : 0f,
                 MaxWidthPx = el.TryGetProperty("maxWidthPx", out var mwEl) && mwEl.ValueKind == JsonValueKind.Number ? mwEl.GetSingle() : 0f,
-                Bind = el.TryGetProperty("textFieldId", out var tfEl) ? tfEl.GetString() : null,
+                Bind = textFieldId,
                 AutoRule = autoRule
             });
         }

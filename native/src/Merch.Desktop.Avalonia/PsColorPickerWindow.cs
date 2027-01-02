@@ -61,15 +61,15 @@ internal sealed class PsColorPickerWindow : Window
     };
     private readonly Canvas _sbOverlay = new() { Width = SbSize, Height = SbSize };
     private readonly Canvas _hueOverlay = new() { Width = HueW + 16, Height = HueH };
-    private readonly Border _sbRing = new() { Width = 14, Height = 14, CornerRadius = new CornerRadius(99), BorderThickness = new Thickness(1.8), IsHitTestVisible = false };
+    private readonly Border _sbRing = new() { Width = 14, Height = 14, CornerRadius = UiMetrics.Circle, BorderThickness = new Thickness(1.8), IsHitTestVisible = false };
     private readonly Polygon _hueTriL = new() { Points = [new Point(0, -5), new Point(7, 0), new Point(0, 5)], Fill = Brushes.White, Stroke = Brushes.Black, StrokeThickness = 0.7, IsHitTestVisible = false };
     private readonly Polygon _hueTriR = new() { Points = [new Point(7, -5), new Point(0, 0), new Point(7, 5)], Fill = Brushes.White, Stroke = Brushes.Black, StrokeThickness = 0.7, IsHitTestVisible = false };
     private readonly Border _newSwatch = new() { Height = 44, CornerRadius = new CornerRadius(4, 4, 0, 0) };
     private readonly Border _curSwatch = new() { Height = 44, CornerRadius = new CornerRadius(0, 0, 4, 4), Cursor = new Cursor(StandardCursorType.Hand) };
-    private readonly Border _hoverChip = new() { Width = 14, Height = 14, CornerRadius = new CornerRadius(3), BorderThickness = new Thickness(1), IsVisible = false };
-    private readonly TextBlock _hoverText = new() { FontSize = 11, FontFamily = new FontFamily("Consolas, Cascadia Mono, monospace"), IsVisible = false };
-    private readonly TextBox _hexBox = new() { Width = 90, MaxLength = 6, FontFamily = new FontFamily("Consolas, Cascadia Mono, monospace") };
-    private readonly TextBlock _eyeStatus = new() { FontSize = 11 };
+    private readonly Border _hoverChip = new() { Width = 14, Height = 14, CornerRadius = UiMetrics.Chip, BorderThickness = new Thickness(1), IsVisible = false };
+    private readonly TextBlock _hoverText = new() { FontSize = UiTypography.Small, FontFamily = UiTypography.ColorValue, IsVisible = false };
+    private readonly TextBox _hexBox = new() { Width = 90, MaxLength = 6, FontFamily = UiTypography.ColorValue };
+    private readonly TextBlock _eyeStatus = new() { FontSize = UiTypography.Small };
     private readonly WrapPanel _swatchPanel = new() { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
     private readonly DispatcherTimer? _eyedropperTimer;
 
@@ -90,6 +90,7 @@ internal sealed class PsColorPickerWindow : Window
         Height = 428;
         CanResize = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        if (theme.IsIndustrial) Height = 466;
         Background = theme.Panel;
         Topmost = true;
 
@@ -174,7 +175,7 @@ internal sealed class PsColorPickerWindow : Window
             Width = 114,
             BorderBrush = theme.Border,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(5),
+            CornerRadius = theme.FrameRadius(UiMetrics.Tile),
             ClipToBounds = true,
             Child = new StackPanel { Children = { _newSwatch, _curSwatch } }
         };
@@ -186,7 +187,7 @@ internal sealed class PsColorPickerWindow : Window
             HorizontalAlignment = HorizontalAlignment.Center,
             Children =
             {
-                new TextBlock { Text = "#", FontSize = 13, FontWeight = FontWeight.Bold, Foreground = theme.Muted, VerticalAlignment = VerticalAlignment.Center },
+                new TextBlock { Text = "#", FontSize = UiTypography.Emphasis, FontWeight = FontWeight.Bold, Foreground = theme.Muted, VerticalAlignment = VerticalAlignment.Center },
                 _hexBox
             }
         };
@@ -195,9 +196,9 @@ internal sealed class PsColorPickerWindow : Window
         var okBtn = new Button { Content = I18n.T(english, "确定", "OK"), HorizontalAlignment = HorizontalAlignment.Stretch };
         var cancelBtn = new Button { Content = I18n.T(english, "取消", "Cancel"), HorizontalAlignment = HorizontalAlignment.Stretch };
         var addSwatchBtn = new Button { Content = I18n.T(english, "添加到色板", "Add Swatch"), HorizontalAlignment = HorizontalAlignment.Stretch };
-        UiTheme.StyleButton(okBtn, theme.Accent, theme.AccentInk, theme.Accent, weight: FontWeight.Bold, padding: new Thickness(10, 6));
-        UiTheme.StyleButton(cancelBtn, theme.PanelAlt, theme.Text, theme.Border, padding: new Thickness(10, 6));
-        UiTheme.StyleButton(addSwatchBtn, theme.AccentTint, theme.Accent, theme.AccentTintBorder, weight: FontWeight.SemiBold, padding: new Thickness(10, 6));
+        theme.StylePrimary(okBtn);
+        theme.StylePickerCancel(cancelBtn);
+        theme.StyleAddSwatch(addSwatchBtn);
 
         okBtn.Click += (_, _) =>
         {
@@ -238,7 +239,7 @@ internal sealed class PsColorPickerWindow : Window
             Width = 136,
             Children =
             {
-                new TextBlock { Text = I18n.T(english, "新的 / 当前", "New / Current"), FontSize = 11, Foreground = theme.Muted, HorizontalAlignment = HorizontalAlignment.Center },
+                new TextBlock { Text = I18n.T(english, "新的 / 当前", "New / Current"), FontSize = UiTypography.Small, Foreground = theme.Muted, HorizontalAlignment = HorizontalAlignment.Center },
                 compareBox,
                 hexRow,
                 okBtn,
@@ -263,21 +264,22 @@ internal sealed class PsColorPickerWindow : Window
             Background = theme.PanelAlt,
             BorderBrush = theme.Border,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(7),
+            CornerRadius = theme.FrameRadius(UiMetrics.Selector),
             Padding = new Thickness(10, 8),
             Child = new StackPanel
             {
                 Spacing = 6,
                 Children =
                 {
-                    new TextBlock { Text = I18n.T(english, "色板（左键选用 · 右键删除）", "Swatches (Left-click apply · Right-click delete)"), FontSize = 11, FontWeight = FontWeight.SemiBold, Foreground = theme.Muted },
-                    new ScrollViewer { MaxHeight = 64, Content = _swatchPanel }
+                    new TextBlock { Text = I18n.T(english, "色板（左键选用 · 右键删除）", "Swatches (Left-click apply · Right-click delete)"), FontSize = UiTypography.Small, FontWeight = FontWeight.SemiBold, Foreground = theme.Muted },
+                    new WheelScrollViewer { MaxHeight = 64, Content = _swatchPanel }
                 }
             }
         };
 
         Content = new StackPanel { Spacing = 10, Margin = new Thickness(16), Children = { topRow, eyeRow, swatchCard } };
 
+        theme.FrameDialog(this, "RGB");
         _hexBox.TextChanged += (_, _) =>
         {
             if (_suppressHex) return;
@@ -386,7 +388,7 @@ internal sealed class PsColorPickerWindow : Window
             {
                 Width = 22,
                 Height = 22,
-                CornerRadius = new CornerRadius(4),
+                CornerRadius = UiMetrics.Field,
                 Background = Brush.Parse(captured),
                 BorderBrush = _theme.Border,
                 BorderThickness = new Thickness(1),

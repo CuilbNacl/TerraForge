@@ -12,6 +12,8 @@ public sealed record TemplateDefinition(
     int Width, int Height, double ArtboardW, double ArtboardH, double ThicknessMm,
     int Dpi, string[] PrivateFonts, string? ContourId = null)
 {
+    public bool UsesStudioPreset { get; init; }
+    public bool FullHeightPortrait { get; init; }
     public TemplateId TemplateId => new(Id);
     public override string ToString() => ChineseName;
 }

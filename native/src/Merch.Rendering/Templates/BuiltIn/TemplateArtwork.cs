@@ -122,13 +122,13 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
                 _dragForeground?.Invoke(canvas);
                 DrawLayers(canvas, overlay);
             }),
-            _dragMask, _dragPlacement ?? new(template.Id, Width, Height));
+            _dragMask, _dragPlacement ?? StageElementPlacement.FrontPortrait(template));
         return null;
 
         void DrawLayers(SKCanvas canvas, SKBitmap[] layers)
         {
             foreach (var layer in layers)
-                DrawSurface(canvas, layer);
+                DrawPreviewLayer(canvas, layer);
         }
     }
 
@@ -193,6 +193,16 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
         });
     }
 
+    // Layers share the document origin. A sub-surface (the RAM strip) covers
+    // only its own extent, including when the preview is downsampled.
+    private void DrawPreviewLayer(SKCanvas canvas, SKBitmap layer)
+    {
+        if (layer.Width == SurfaceWidth && layer.Height == SurfaceHeight)
+            DrawSurface(canvas, layer);
+        else
+            Raster.PaintBitmap(canvas, layer, SKRect.Create(layer.Width / SurfaceScaleX, layer.Height / SurfaceScaleY));
+    }
+
     internal void DrawSurface(SKCanvas canvas, SKBitmap surface, SKPaint? paint = null)
     {
         if (!IsScaledSurface && surface.Width == Width && surface.Height == Height)
@@ -218,7 +228,7 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
         var mask = Document.PortraitMask;
         if (IsDragPreview)
         {
-            SetDragPortrait(new(template.Id, Width, Height), mask);
+            SetDragPortrait(StageElementPlacement.FrontPortrait(template), mask);
             return;
         }
         if (!Document.HasPortrait || mask is null || (mirrored && template.Id is "ram" or "elite"))
@@ -261,9 +271,7 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
         int maxEdge = isMainPortrait
             ? (Document.PortraitMaxDecodeEdge > 0 ? Document.PortraitMaxDecodeEdge : 0)
             : SecondaryDecodeMaxEdge;
-        string? cacheKey = isMainPortrait && Document.PortraitRevision > 0
-            ? (useFilePath ? $"pf:{Document.PortraitRevision}" : $"pb:{Document.PortraitRevision}")
-            : (!isMainPortrait ? $"mb:{asset.AssetId}" : null);
+        string cacheKey = isMainPortrait ? BitmapDecodeCache.PortraitKey(Document) : $"mb:{asset.AssetId}";
 
         string? uncachedStamp = null;
         using var ownedFallback = images is null
@@ -293,7 +301,8 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
         bool flipV = applyPortraitExtra && Document.PortraitFlipV;
 
         var (dx, dy, w, h) = PortraitPlacement.ComputeRect(
-            isMainPortrait && Document.PortraitCanvasAligned ? "" : template.Id, Width, Height, portrait.Width, portrait.Height,
+            template.FullHeightPortrait || (isMainPortrait && Document.PortraitCanvasAligned) ? "" : template.Id,
+            Width, Height, portrait.Width, portrait.Height,
             placement.Scale, placement.X, placement.Y, sx, sy);
         canvas.Save();
         if (mirrored)
@@ -305,11 +314,15 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
             canvas.Translate(cx, cy);
             if (MathF.Abs(rotDeg) > 0.01f) canvas.RotateDegrees(rotDeg);
             if (flipH || flipV) canvas.Scale(flipH ? -1f : 1f, flipV ? -1f : 1f);
-            Raster.PaintBitmap(canvas, portrait, SKRect.Create(-w / 2f, -h / 2f, w, h), paint);
+            var target = SKRect.Create(-w / 2f, -h / 2f, w, h);
+            if (isMainPortrait) CutoutRaster.ClipPortrait(canvas, target, Document.PortraitCrop);
+            Raster.PaintBitmap(canvas, portrait, target, paint);
         }
         else
         {
-            Raster.PaintBitmap(canvas, portrait, SKRect.Create(dx, dy, w, h), paint);
+            var target = SKRect.Create(dx, dy, w, h);
+            if (isMainPortrait) CutoutRaster.ClipPortrait(canvas, target, Document.PortraitCrop);
+            Raster.PaintBitmap(canvas, portrait, target, paint);
         }
         canvas.Restore();
     }
@@ -755,10 +768,7 @@ internal sealed class TemplateArtwork(DocumentSnapshot document, TemplateDefinit
                 DrawSurface(canvas, overlay);
             else
             {
-                if (color.Width == SurfaceWidth && color.Height == SurfaceHeight)
-                    DrawSurface(canvas, color);
-                else
-                    Raster.PaintBitmap(canvas, color, SKRect.Create(color.Width / SurfaceScaleX, Height));
+                DrawPreviewLayer(canvas, color);
                 if (previewWhite is not null)
                     DrawSurface(canvas, previewWhite);
                 else if (!IsScaledSurface)

@@ -28,6 +28,27 @@ public static class TemplateContours
     public static CutContour Floppy { get; } = BuildFloppy();
     public static CutContour Hangtag { get; } = BuildHangtag();
 
+    // Studio v1 falls back to pass1 for an unknown preset. Other cutline modes never enter here.
+    internal static string ResolveStudioPreset(string id) => id switch
+    {
+        "ram" or "card" or "pass1" or "pass2" or "endfield" or "elite" or "as25" or "skinpass"
+            or "badge" or "nameplate" or "floppy" or "hangtag" => id,
+        _ => "pass1"
+    };
+
+    public static CutContour ForTemplate(TemplateDefinition template, bool nameplateHasHole, float thicknessMm)
+    {
+        float w = (float)template.ArtboardW, h = (float)template.ArtboardH;
+        var preset = ForTemplate(template.Id, w, h, template.UsesStudioPreset || nameplateHasHole,
+            thicknessMm, template.ContourId);
+        if (!template.UsesStudioPreset) return preset;
+
+        // Studio rescales the entire die (including every hole) in point space, independently per axis.
+        float sx = w / preset.ArtboardW, sy = h / preset.ArtboardH;
+        (float X, float Y)[] Scale((float X, float Y)[] loop) => loop.Select(p => (p.X * sx, p.Y * sy)).ToArray();
+        return new(w, h, Scale(preset.Outer), preset.Holes.Select(Scale).ToArray(), thicknessMm);
+    }
+
     public static CutContour ForTemplate(string templateId, float artboardW, float artboardH, bool nameplateHasHole = true, float defaultThicknessMm = 4f, string? contourId = null)
         => (string.IsNullOrWhiteSpace(contourId) ? templateId : contourId).ToLowerInvariant() switch
         {

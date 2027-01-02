@@ -8,6 +8,21 @@ public sealed record ImagePlacement(float X = 0, float Y = 0, float Scale = 1);
 
 public sealed record NameplateLine(string Text, float X = 0, float Y = 0, float Scale = 1, string? Color = null);
 
+// Bounds are fractions of the full, unrotated source, independent of preview resolution.
+public sealed record PortraitCrop(double Left, double Top, double Right, double Bottom)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsValid => Left >= 0 && Top >= 0 && Right <= 1 && Bottom <= 1 && Left < Right && Top < Bottom;
+
+    public static PortraitCrop? FromPixels(int left, int top, int right, int bottom, int width, int height)
+    {
+        if (width <= 0 || height <= 0 || left < 0 || top < 0 || right > width || bottom > height || left >= right || top >= bottom)
+            throw new ArgumentOutOfRangeException(nameof(left), "Invalid source crop bounds.");
+        if (left == 0 && top == 0 && right == width && bottom == height) return null;
+        return new((double)left / width, (double)top / height, (double)right / width, (double)bottom / height);
+    }
+}
+
 public sealed record DocumentSnapshot(TemplateId TemplateId)
 {
     public string EnglishName { get; init; } = TemplateId.Value switch
@@ -88,6 +103,8 @@ public sealed record DocumentSnapshot(TemplateId TemplateId)
     public string HangtagBackInkColor { get; init; } = "#000000";
     public string HangtagBackGradientBottom { get; init; } = "#ffffff";
     public bool NameplateHasHole { get; init; } = true;
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public PromoLayout PromoLayout { get; init; }
     public string PromoBgColor { get; init; } = "#282828";
     public float Pass2BgOpacity { get; init; } = 0.7f;
     public string CardFactionLogo { get; init; } = "rhodes-default";
@@ -102,6 +119,7 @@ public sealed record DocumentSnapshot(TemplateId TemplateId)
     public bool PortraitFlipH { get; init; }
     public bool PortraitFlipV { get; init; }
     public PortraitMask? PortraitMask { get; init; }
+    public PortraitCrop? PortraitCrop { get; init; }
     public bool PortraitAlphaLevelsEnabled { get; init; } = TemplateId.Value is "ram" or "pass1" or "floppy" or "nameplate";
     public int PortraitAlphaBlack { get; init; } = 175;
     public int PortraitAlphaWhite { get; init; } = 241;
@@ -175,6 +193,8 @@ public sealed record DocumentSnapshot(TemplateId TemplateId)
     }
     /// <summary>Optional direct disk path for streaming large portraits (e.g. 20000×20000 PNG) without buffering the whole file.</summary>
     public string? PortraitFilePath { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ExpectedPortraitToken { get; init; }
     /// <summary>Monotonic revision ID used as an O(1) decode cache key instead of re-hashing giant byte buffers.</summary>
     public long PortraitRevision { get; init; }
     public bool PortraitCanvasAligned { get; init; }

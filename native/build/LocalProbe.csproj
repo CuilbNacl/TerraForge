@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Standalone harness for one trusted local probe. Never part of the product solution. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <UseAppHost>false</UseAppHost>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(ProbeSource)" />
+    <Reference Include="$(QaBin)/Avalonia*.dll;$(QaBin)/Merch.*.dll;$(QaBin)/SkiaSharp.dll" Private="false" />
+  </ItemGroup>
+</Project>

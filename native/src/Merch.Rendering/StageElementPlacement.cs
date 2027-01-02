@@ -10,6 +10,7 @@ public static class StageElementPlacement
     public static PreviewPortraitPlacement FrontPortrait(TemplateDefinition template)
     {
         var placement = new PreviewPortraitPlacement(template.Id, template.Width, template.Height);
+        if (template.FullHeightPortrait) return placement.CanvasAligned();
         float w = template.Width, h = template.Height;
         return template.Id switch
         {
@@ -21,6 +22,17 @@ public static class StageElementPlacement
             "hangtag" => placement with { PortraitBox = SKRect.Create(w, h), Cover = true },
             "skinpass" => placement with { PortraitBox = SKRect.Create(w, h) },
             _ => placement
+        };
+    }
+
+    public static SKRect? BackFrame(TemplateDefinition template)
+    {
+        float px = template.Width / 1984f, py = template.Height / 1276f;
+        return template.Id switch
+        {
+            "card" => SKRect.Create(179 * px, 118 * py, 1593 * px, 933 * py),
+            "floppy" => FloppySticker(template),
+            _ => null
         };
     }
 
@@ -38,7 +50,7 @@ public static class StageElementPlacement
             case "card":
                 px = w / 1984; py = h / 1276;
                 rect = PreviewPortraitPlacement.Place(imageWidth, imageHeight,
-                    SKRect.Create(179 * px, 118 * py, 1593 * px, 933 * py), scale, x * px, y * py, cover: true, bottom: false);
+                    BackFrame(template)!.Value, scale, x * px, y * py, cover: true, bottom: false);
                 break;
             case "nameplate":
                 px = w / 2117; py = h / 1370;

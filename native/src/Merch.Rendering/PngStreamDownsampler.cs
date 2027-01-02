@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using SkiaSharp;
 
 namespace Merch.Rendering;
@@ -305,6 +306,9 @@ internal static class PngStreamDownsampler
                     cur[i] = unchecked((byte)(cur[i] + ((left + prev[i]) >> 1)));
                 }
                 break;
+            case 4 when bpp == 4 && Vector128.IsHardwareAccelerated:
+                UnfilterPaethRgba(cur, prev);
+                break;
             case 4: // Paeth
                 for (int i = 0; i < len; i++)
                 {
@@ -317,6 +321,33 @@ internal static class PngStreamDownsampler
                     cur[i] = unchecked((byte)(cur[i] + pr));
                 }
                 break;
+        }
+    }
+
+    // Left depends on the previous pixel. Process its four channels together, using
+    // signed 16-bit intermediates for distances and byte addition for PNG wraparound.
+    private static void UnfilterPaethRgba(Span<byte> current, ReadOnlySpan<byte> previous)
+    {
+        var row = MemoryMarshal.Cast<byte, uint>(current);
+        var above = MemoryMarshal.Cast<byte, uint>(previous);
+        var left = Vector128<short>.Zero;
+        var upperLeft = Vector128<short>.Zero;
+        for (int i = 0; i < row.Length; i++)
+        {
+            var up = Vector128.WidenLower(Vector128.CreateScalar(above[i]).AsByte()).AsInt16();
+            var dx = up - upperLeft;
+            var dy = left - upperLeft;
+            var pa = Vector128.Abs(dx);
+            var pb = Vector128.Abs(dy);
+            var pc = Vector128.Abs(dx + dy);
+            var closest = Vector128.Min(Vector128.Min(pa, pb), pc);
+            // Preserve the PNG tie order: left, then above, then upper left.
+            var prediction = Vector128.ConditionalSelect(Vector128.Equals(closest, pa), left,
+                Vector128.ConditionalSelect(Vector128.Equals(closest, pb), up, upperLeft));
+            var delta = Vector128.WidenLower(Vector128.CreateScalar(row[i]).AsByte());
+            left = (prediction.AsByte() + delta.AsByte()).AsInt16();
+            row[i] = Vector128.Narrow(left.AsUInt16(), Vector128<ushort>.Zero).AsUInt32().ToScalar();
+            upperLeft = up;
         }
     }
 

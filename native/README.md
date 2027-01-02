@@ -1,24 +1,34 @@
-# Arknights Merch Native
+# TerraForge Lite · 原生客户端
 
 使用 Avalonia 原生桌面窗口、SkiaSharp 与 HarfBuzzSharp，在 Windows、macOS 和 Linux 上共用渲染、图层和导出代码。应用没有 WebView2、Electron 或 Chromium 运行依赖。
 
+## v2.1.0
+
+本版支持工程恢复、抠图草稿与四种主题，更新了下拉滚动、画布缩放、钢笔手柄和高倍率像素预览。详见 [本版说明](RELEASE_NOTES_v2.1.0.md) 和 [历史变更](CHANGELOG.md)。
+
+- [开发与验证](docs/DEVELOPMENT.md) 包含依赖、构建、回归和工作台专项命令。
+- [架构索引](docs/ARCHITECTURE.md) 按故障现象定位代码。
+- [验证范围](docs/KNOWN_ISSUES.md) 列出需要实机复核的场景。
+- [发行检查](docs/RELEASE.md) 说明版型、资源和成品核对方法。
+
 ## 构建与运行
 
-要求 .NET SDK 8.0.405 或更高版本，当前目标框架为 `net8.0`。安装 .NET 10 SDK 后可从 `Directory.Build.props` 一处切换到 `net10.0`，并将 `global.json` 的 SDK 基线更新到已安装的 10.0 版本，再重新运行两版构建与测试。
+项目目标框架为 `net10.0`。建议安装 `global.json` 指定的 .NET SDK 10.0.405。Windows 发布脚本需要 PowerShell 7.2 或更高版本，安装包另需 Inno Setup 6 和简体中文语言文件。
+
+在公开仓的 `native/` 目录执行以下命令。这里默认构建 Lite，可用模板 ID 为 `ram`、`pass1`、`pass2` 和 `elite`，仅随附 `BebasNeue-Bold.otf` 和 `MiSansVF.ttf`。
 
 ```powershell
-Set-Location 'D:\Agent SharedProjects\arknights-merch-native'
 dotnet restore Arknights.Merch.Native.sln
 dotnet build Arknights.Merch.Native.sln --no-restore
 dotnet test Arknights.Merch.Native.sln --no-build
-
-dotnet restore Arknights.Merch.Native.sln -p:MerchEdition=Lite
-dotnet build Arknights.Merch.Native.sln -p:MerchEdition=Lite --no-restore
-dotnet test Arknights.Merch.Native.sln -p:MerchEdition=Lite --no-build
 dotnet run --project src/Merch.Desktop.Avalonia --no-build
 ```
 
-Full 是默认版，列出 12 套模板。Lite 列出 `ram`、`pass1`、`pass2`、`elite` 四套模板。两版从 `assets/catalog.json` 计算字体闭包，只有 Full 携带 `skinpass` 专用的 `SourceHanSerifSC-Bold.otf`。两版使用独立的 `bin/Full`、`bin/Lite` 和中间输出目录。
+### Windows 发布前检查
+
+在项目目录运行 `pwsh -File ./scripts/verify-release.ps1 -Edition lite` 可核对版本、标题、字体与模板。可用 `-BuildDirectory` 检查普通构建的桌面输出，用 `-Payload` 检查含 `assets/edition.json` 的干净发布目录。检查不会生成安装包或 ZIP。
+
+确认版本号后，同步更新 `Directory.Build.props`、`build/release.json` 和 `src/Merch.Core/I18n.cs`。发布脚本拒绝覆盖已有的同名成品。便携脚本默认跳过镜像，保留 `-SkipMirror` 参数。仅在明确指定 `-Mirror` 时才会替换镜像目录中的程序和资源。
 
 桌面版接受 `--portable-root <绝对或相对路径>`。程序探测 `user-data` 和 `external-templates` 的写权限，失败时在系统用户数据目录下创建对应目录。macOS 应用包默认使用包外的父目录，Linux AppImage 优先使用 `APPIMAGE` 指向的文件所在目录。
 
@@ -28,7 +38,7 @@ Full 是默认版，列出 12 套模板。Lite 列出 `ram`、`pass1`、`pass2`�
 dotnet run --project src/Merch.Cli --no-build -- catalog
 dotnet run --project src/Merch.Cli --no-build -- font inspect assets/fonts/BebasNeue-Bold.otf
 dotnet run --project src/Merch.Cli --no-build -- font compare assets/fonts/BebasNeue-Bold.otf AMIYA 100
-dotnet run --project src/Merch.Cli --no-build -- render --template as25 --name AMIYA --out-png ami.png --out-psd ami.psd
+dotnet run --project src/Merch.Cli --no-build -- render --template ram --name AMIYA --out-png ami.png --out-psd ami.psd
 dotnet run --project src/Merch.Cli --no-build -- psd inspect ami.psd
 ```
 
@@ -43,5 +53,3 @@ dotnet run --project src/Merch.Cli --no-build -- psd inspect ami.psd
 | `Merch.Cli` | 清单、字体诊断、渲染、PSD 检查 |
 | `Merch.Desktop.Avalonia` | 2D 实时预览与原生保存对话框 |
 | `Merch.Tests` | 便携路径、版型、条码、字体轴、PSD 和渲染测试 |
-
-Full 提供 12 套内置模板，Lite 提供 RAM、精一、精二和精英干员四套。CLI 的 `catalog` 会列出当前版本的模板 ID。原生渲染验证与视觉对照范围见 [HANDOFF.md](HANDOFF.md)。

@@ -1,4 +1,5 @@
-﻿using Avalonia;
+using System.Collections.Immutable;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
@@ -11,23 +12,25 @@ using SkiaSharp;
 namespace Merch.Desktop.Avalonia;
 
 internal enum CutoutTool { Move, Pen, Select, Hand }
-internal enum CutoutPreview { Overlay, Cutout, Background }
-internal readonly record struct CutoutTransform(float Scale, float X, float Y);
-
-internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransform, SKRect> placement) : Control, IDisposable
+internal enum CutoutPreview { Overlay, Cutout, Background, Mask, Split }
+internal sealed partial class CutoutCanvasControl(int docW, int docH, Func<CutoutTransform, SKRect> placement) : Control, IDisposable
 {
-    private sealed record State(PortraitMaskShape[] Shapes, int Base, bool Invert, float Feather, CutoutTransform Transform);
-    private readonly Stack<State> _undo = new(), _redo = new();
+    private readonly CutoutHistory _history = new();
     private readonly List<SKBitmap> _mips = [];
-    private readonly List<MaskAnchor> _draft = [];
-    private readonly Stack<MaskAnchor> _draftRedo = new();
-    private readonly List<(bool Vertical, double Position)> _guides = [];
+    private ImmutableList<MaskAnchor> _draft = [];
+    private ImmutableList<MaskAnchor>? _drawnDraft;
+    private StreamGeometry? _draftGeometry;
+    private ImmutableList<CanvasGuide> _guides = [];
+    public CanvasSnapSettings Snapping { get; set; } = new();
     private readonly List<(bool Vertical, double Position)> _snaps = [];
     private readonly List<StreamGeometry> _paths = [];
     private WriteableBitmap? _composite;
     private SKBitmap? _alpha;
     private bool _dirty = true, _maskDirty = true, _fit = true;
-    private bool _space, _alt, _pan, _transformKeyDown;
+    private bool _space, _alt, _control, _pan, _transformKeyDown;
+    private const double PenDragThreshold = 2; // Screen DIP, independent of canvas zoom.
+    private bool _retractOnClick;
+    private bool EditingPoints => Tool == CutoutTool.Select || Tool == CutoutTool.Pen && (_alt || _control);
     private Point? _hover;
     private Point _press;
     private Point _cameraStart;
@@ -37,15 +40,9 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
     private CutoutTransform _transformStart;
     private CutoutTransform? _transformBackup;
     private (int Shape, int Anchor, int Part, MaskAnchor Original)? _pointDrag;
-    private State? _gestureBackup;
-    private PortraitMaskOperation _draftOp;
+    private CutoutEditState? _gestureBackup;
     private int _active = -1, _selectedAnchor = -1;
     private UiTheme _theme = new(false);
-    private static readonly IBrush Cyan = Brush.Parse("#22d3ee");
-    private static readonly IBrush Handle = Brush.Parse("#94a3b8");
-    private static readonly IBrush Gold = Brush.Parse("#fbbf24");
-    internal static readonly IBrush[] OpBrushes =
-        [Brush.Parse("#22c55e"), Brush.Parse("#ef4444"), Brush.Parse("#38bdf8"), Brush.Parse("#f59e0b")];
     private const double Ruler = 18;
 
     public event Action? Changed;
@@ -56,6 +53,8 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
     public double CamScale { get; private set; } = 1;
     public CutoutTool Tool { get; private set; } = CutoutTool.Pen;
     public CutoutPreview Preview { get; private set; }
+    private CutoutPreview _editingPreview;
+    internal bool Inspecting => Preview is CutoutPreview.Mask or CutoutPreview.Split;
     public PortraitMaskOperation Operation { get; private set; }
     public List<PortraitMaskShape> Shapes { get; } = [];
     public int BaseMode { get; private set; }
@@ -71,9 +70,10 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
     public bool FlipH { get; set; }
     public bool FlipV { get; set; }
     public CutoutTransform Transform { get; private set; } = new(1, 0, 0);
+    public PortraitCrop? Crop { get; private set; }
     public bool IsTransforming => _transformBackup.HasValue;
-    public bool CanUndo => _draft.Count > 0 || _undo.Count > 0;
-    public bool CanRedo => _draftRedo.Count > 0 || _redo.Count > 0;
+    public bool CanUndo => IsTransforming || _history.CanUndo;
+    public bool CanRedo => !IsTransforming && _history.CanRedo;
     public bool HasGuides => _guides.Count > 0;
     public int ActiveShape => _active;
     public SKBitmap? Source => _mips.Count > 0 ? _mips[0] : null;
@@ -82,8 +82,9 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
     public SKRect SourceRect => placement(Transform);
     public bool HasMask => Shapes.Any(s => s.Closed && s.Points.Count >= 3) || BaseMode != 0 || Invert;
     public PortraitMask Mask => new(Shapes.ToArray(), BaseMode == 1, Invert, Feather, BaseMode == 2);
-    public bool CanClose => _draft.Count >= 3;
-    public bool HasDraft => _draft.Count > 0;
+    public int DraftCount => _draft.Count;
+    public bool CanClose => DraftCount >= 3;
+    public bool HasDraft => DraftCount > 0;
 
     public static List<SKBitmap> BuildMipPyramid(SKBitmap source, CancellationToken ct = default)
     {
@@ -123,8 +124,15 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
     }
 
     public void SetSourceWithMips(IReadOnlyList<SKBitmap> mips, int naturalWidth, int naturalHeight,
-        CutoutTransform transform, PortraitMask? mask, int baseMode)
+        CutoutTransform transform, PortraitMask? mask, int baseMode, PortraitCrop? crop = null)
     {
+        _loadOriginal = null;
+        ReleaseDetail();
+        CropRatio = 0;
+        _miniature?.Dispose();
+        _miniature = null;
+        IsCropping = false;
+        EndSliderEdit();
         EndInput();
         _transformBackup = null;
         foreach (var mip in _mips) mip.Dispose();
@@ -132,11 +140,9 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
         _mips.AddRange(mips);
         NaturalWidth = naturalWidth > 0 ? naturalWidth : (Source?.Width ?? 0);
         NaturalHeight = naturalHeight > 0 ? naturalHeight : (Source?.Height ?? 0);
-        _undo.Clear();
-        _redo.Clear();
-        _draft.Clear();
-        _draftRedo.Clear();
-        Restore(new(mask?.Shapes.ToArray() ?? [], baseMode, mask?.Invert ?? false, mask?.FeatherPx ?? 0, transform));
+        _history.Reset();
+        Restore(new(mask?.Shapes.ToArray() ?? [], baseMode, mask?.Invert ?? false, mask?.FeatherPx ?? 0, transform,
+            [], PortraitMaskOperation.Add, -1, -1, crop));
         SetTool(CutoutTool.Pen);
         FitViewport();
     }
@@ -144,11 +150,31 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
     public void ApplyTheme(UiTheme theme) { _theme = theme; InvalidateVisual(); }
     public void SetOperation(PortraitMaskOperation operation)
     {
-        Operation = _draftOp = operation;
+        if (operation == Operation) return;
+        if (HasDraft) Push();
+        Operation = operation;
         Changed?.Invoke();
         InvalidateVisual();
     }
-    public void SetPreview(CutoutPreview preview) { Preview = preview; Repaint(); Changed?.Invoke(); }
+    public void SetPreview(CutoutPreview preview)
+    {
+        if (_pointer != null) return;
+        if (IsCropping) ToggleCropFrame();
+        if (preview is CutoutPreview.Mask or CutoutPreview.Split)
+        {
+            FinishTransform(true);
+            if (!Inspecting) _editingPreview = Preview;
+        }
+        if (preview != CutoutPreview.Split)
+        {
+            _originalTile?.Dispose();
+            _originalTile = null;
+        }
+        Preview = preview;
+        UpdateCursor();
+        Repaint();
+        Changed?.Invoke();
+    }
     public void SetReference(bool enabled, float opacity)
     {
         ReferenceEnabled = enabled;
@@ -156,28 +182,67 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
         Repaint();
         Changed?.Invoke();
     }
-    public void ToggleRulers() { ShowRulers = !ShowRulers; InvalidateVisual(); Changed?.Invoke(); }
-    public void ClearGuides() { _guides.Clear(); InvalidateVisual(); Changed?.Invoke(); }
+    public void ToggleRulers()
+    {
+        ShowRulers = !ShowRulers;
+        _snaps.Clear();
+        InvalidateVisual();
+        Changed?.Invoke();
+    }
+    public void ClearGuides()
+    {
+        if (!HasGuides || _pointer is not null || GuideOptions.Locked) return;
+        FinishTransform(true);
+        Push();
+        _guides = [];
+        InvalidateVisual();
+        Changed?.Invoke();
+    }
     public void SetTool(CutoutTool tool)
     {
-        if (IsTransforming && tool is CutoutTool.Pen or CutoutTool.Select) FinishTransform(true);
+        if (IsCropping) ToggleCropFrame();
+        if (IsTransforming) FinishTransform(true);
+        if (Inspecting) SetPreview(_editingPreview);
         Tool = tool;
         UpdateCursor();
         InvalidateVisual();
         Changed?.Invoke();
     }
+    private CutoutEditState? _sliderStart;
+    public void BeginSliderEdit() => _sliderStart ??= Capture();
+    public void EndSliderEdit()
+    {
+        if (_sliderStart is not { } start) return;
+        _sliderStart = null;
+        if ((!IsTransforming && start.Transform != Transform) || start.Feather != Feather ||
+            start.Base != BaseMode || start.Invert != Invert)
+        {
+            Push(start);
+            Changed?.Invoke();
+        }
+    }
+
     public void SetTransform(CutoutTransform transform)
     {
         if (Transform == transform) return;
-        if (!IsTransforming) Push();
+        if (!IsTransforming && _sliderStart is null) Push();
         Transform = transform;
+        Repaint();
+        Changed?.Invoke();
+    }
+    public void SetCrop(PortraitCrop? crop)
+    {
+        if (crop == Crop || crop is { IsValid: false }) return;
+        FinishTransform(true);
+        Push();
+        Crop = crop;
         Repaint();
         Changed?.Invoke();
     }
     public void SetMaskOptions(int baseMode, bool invert, float feather)
     {
         if (BaseMode == baseMode && Invert == invert && Feather == feather) return;
-        Push();
+        if (_sliderStart is null) Push();
         BaseMode = baseMode;
         Invert = invert;
         Feather = feather;
@@ -191,6 +256,7 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
     }
     public void SetShapeOperation(int index, PortraitMaskOperation op)
     {
+        if (Shapes[index].Locked) return;
         if (Shapes[index].Operation == op) return;
         Push();
         Shapes[index] = Shapes[index] with { Operation = op };
@@ -198,6 +264,7 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
     }
     public void RemoveShape(int index)
     {
+        if (Shapes[index].Locked) return;
         Push();
         Shapes.RemoveAt(index);
         _active = _selectedAnchor = -1;
@@ -205,83 +272,88 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
     }
     public void ClearShapes()
     {
-        if (Shapes.Count > 0) Push();
-        Shapes.Clear();
-        _draft.Clear();
-        _draftRedo.Clear();
-        _active = _selectedAnchor = -1;
-        MaskChanged();
+        if (Shapes.Count == 0 && !HasDraft) return;
+        EndInput();
+        var before = Capture();
+        var keep = before.Shapes.Where(s => s.Locked).ToArray();
+        if (keep.Length == Shapes.Count && !HasDraft) return;
+        Push(before);
+        Restore(before.ClearPaths() with { Shapes = keep });
     }
     public void ClosePath()
     {
         if (!CanClose) return;
-        var op = _draftOp;
-        if (op == PortraitMaskOperation.Add && CutoutGeometry.IsShapeMostlyInsideExistingAdd(_draft, Shapes))
+        var op = Operation;
+        if (op == PortraitMaskOperation.Add && CutoutGeometry.IsShapeMostlyInsideExistingAdd(_draft, Shapes.Where(s => !s.Hidden).ToArray()))
         {
             op = PortraitMaskOperation.Exclude;
             HoleDetected?.Invoke();
         }
         Push();
         Shapes.Add(new(op, true, _draft.ToArray()));
-        _draft.Clear();
-        _draftRedo.Clear();
+        _draft = [];
         _active = Shapes.Count - 1;
         _selectedAnchor = -1;
         MaskChanged();
     }
 
-    private State Capture() => new(Shapes.ToArray(), BaseMode, Invert, Feather, Transform);
-    private void Push(State? state = null) { _undo.Push(state ?? Capture()); _redo.Clear(); }
-    private void Restore(State state)
+    public void DiscardDraft()
+    {
+        if (!HasDraft) return;
+        var before = Capture();
+        Push(before);
+        Restore(before.DiscardOpenPath());
+    }
+
+    private CutoutEditState Capture() => new(Shapes.ToArray(), BaseMode, Invert, Feather, Transform,
+        _draft, Operation, _active, _selectedAnchor, Crop) { Guides = _guides };
+    private void Push(CutoutEditState? state = null) => _history.Push(state ?? Capture());
+    private void Restore(CutoutEditState state)
     {
         Shapes.Clear();
         Shapes.AddRange(state.Shapes);
         BaseMode = state.Base;
         Invert = state.Invert;
         Feather = state.Feather;
+        Crop = state.Crop;
+        CropRatio = 0;
         Transform = state.Transform;
-        _active = _selectedAnchor = -1;
+        _guides = state.Guides;
+        _draft = state.Draft;
+        Operation = state.Operation;
+        _active = state.Active;
+        _selectedAnchor = state.Selected;
         MaskChanged();
     }
     public void Undo()
     {
-        if (_draft.Count > 0) { PopDraft(); return; }
+        EndSliderEdit();
         if (IsTransforming) { FinishTransform(false); return; }
-        if (!_undo.TryPop(out var state)) return;
-        _draftRedo.Clear();
-        _redo.Push(Capture());
-        Restore(state);
+        if (_history.Undo(Capture()) is { } state) Restore(state);
     }
     public void Redo()
     {
+        EndSliderEdit();
         if (IsTransforming) return;
-        if (_draftRedo.TryPop(out var anchor))
-        {
-            _draft.Add(anchor);
-            Changed?.Invoke();
-            InvalidateVisual();
-            return;
-        }
-        if (_draft.Count > 0 || !_redo.TryPop(out var state)) return;
-        _undo.Push(Capture());
-        Restore(state);
+        if (_history.Redo(Capture()) is { } state) Restore(state);
     }
     private void PopDraft()
     {
         if (_draft.Count == 0) return;
-        _draftRedo.Push(_draft[^1]);
-        _draft.RemoveAt(_draft.Count - 1);
+        Push();
+        _draft = _draft.RemoveAt(_draft.Count - 1);
         _selectedAnchor = -1;
         Changed?.Invoke();
         InvalidateVisual();
     }
     private void DeleteAnchor()
     {
-        if (_selectedAnchor < 0) return;
+        if (_selectedAnchor < 0 || !CanEditSelection) return;
         if (_active < 0)
         {
-            if (_selectedAnchor < _draft.Count) _draft.RemoveAt(_selectedAnchor);
-            _draftRedo.Clear();
+            if (_selectedAnchor >= _draft.Count) return;
+            Push();
+            _draft = _draft.RemoveAt(_selectedAnchor);
             _selectedAnchor = -1;
             Changed?.Invoke();
             InvalidateVisual();
@@ -300,8 +372,9 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
     {
         if (Source is null) return;
         if (IsTransforming) { FinishTransform(true); return; }
-        _transformBackup = Transform;
         SetTool(CutoutTool.Move);
+        _transformBackup = Transform;
+        Changed?.Invoke();
     }
     public void FinishTransform(bool commit)
     {
@@ -314,8 +387,19 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
         Changed?.Invoke();
     }
 
+    private readonly WheelMotion _wheel = new();
+    private bool _autoFit = true;
+    private Size _viewport;
     public void FitViewport()
     {
+        _wheel.Stop();
+        if (IsCropping)
+        {
+            FitCrop();
+            CameraUpdated();
+            return;
+        }
+        _autoFit = true;
         if (Bounds.Width <= 1 || Bounds.Height <= 1) { _fit = true; return; }
         _fit = false;
         double width = Bounds.Width - Ruler, height = Bounds.Height - Ruler;
@@ -328,15 +412,33 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
     protected override Size ArrangeOverride(Size finalSize)
     {
         var result = base.ArrangeOverride(finalSize);
-        if (_fit) global::Avalonia.Threading.Dispatcher.UIThread.Post(() => { if (_fit) FitViewport(); });
+        if (finalSize.Width > 1 && finalSize.Height > 1 && finalSize != _viewport)
+        {
+            var previous = _viewport;
+            _viewport = finalSize;
+            if (previous.Width > 1 && previous.Height > 1)
+            {
+                double dx = (finalSize.Width - previous.Width) / 2, dy = (finalSize.Height - previous.Height) / 2;
+                CamX += dx;
+                CamY += dy;
+                if (IsCropping) { _beforeCrop.X += dx; _beforeCrop.Y += dy; }
+            }
+            if (_autoFit && !IsCropping) _fit = true;
+            global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (_disposed || finalSize != _viewport) return;
+                if (_fit) FitViewport();
+                else CameraUpdated();
+            });
+        }
         return result;
     }
 
     private Point ToDoc(Point p) => new((p.X - CamX) / CamScale, (p.Y - CamY) / CamScale);
     private Point Screen(double x, double y) => new(CamX + x * CamScale, CamY + y * CamScale);
     private static double Distance(Point a, Point b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
-    private void CameraUpdated() { CameraChanged?.Invoke(); InvalidateVisual(); }
-    private void Repaint() { _dirty = true; InvalidateVisual(); }
+    private void CameraUpdated() { _tileDirty = true; RequestDetail(); CameraChanged?.Invoke(); InvalidateVisual(); }
+    private void Repaint() { _dirty = _tileDirty = true; InvalidateVisual(); }
     private void MaskChanged()
     {
         _maskDirty = true;
@@ -380,7 +482,7 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
         }
         canvas.Save();
         canvas.Scale(sx, sy);
-        CutoutRaster.DrawSource(canvas, mip, rect, Rotation, FlipH, FlipV);
+        CutoutRaster.DrawSource(canvas, mip, rect, Rotation, FlipH, FlipV, Crop);
         canvas.Restore();
         if (Preview == CutoutPreview.Cutout && HasMask)
         {
@@ -405,79 +507,100 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
     {
         var view = new Rect(Bounds.Size);
         ctx.FillRectangle(_theme.StageBg, view);
+        if (_theme.Editor.InstrumentGrid is { } grid) ctx.FillRectangle(grid, view);
         if (Source is null) return;
-        EnsureComposite();
+        bool detail = WantsDetail || _compare || IsCropping || SpecialPreview;
+        if (!detail) EnsureComposite();
         using var clip = ctx.PushClip(view);
         var stage = new Rect(CamX, CamY, docW * CamScale, docH * CamScale);
-        ctx.DrawRectangle(_theme.Checkerboard, null, stage, boxShadows: new BoxShadows(
-            new BoxShadow { Blur = 18, OffsetY = 5, Color = _theme.ShadowColor }));
-        if (_composite is not null) ctx.DrawImage(_composite, stage);
+        ctx.DrawRectangle(Color.TryParse(Backdrop, out var bg) ? new SolidColorBrush(bg) : _theme.Checkerboard, null, stage, boxShadows: _theme.StudioShadow);
+        if (detail) DrawDetail(ctx, view, stage);
+        else if (_composite is not null) ctx.DrawImage(_composite, stage);
+        if (_compare || SpecialPreview) return;
+        if (IsCropping) { DrawCrop(ctx); return; }
         if (DefaultFrame is { } frame)
-            ctx.DrawRectangle(null, new Pen(Cyan, 1, DashStyle.Dash), new Rect(
-                Screen(frame.Left, frame.Top), Screen(frame.Right, frame.Bottom)));
+        {
+            var bounds = new Rect(Screen(frame.Left, frame.Top), Screen(frame.Right, frame.Bottom));
+            if (_theme.Editor.Keyline is { } edge) ctx.DrawRectangle(null, edge, bounds);
+            ctx.DrawRectangle(null, new Pen(_theme.Editor.StudioGuide, 1, DashStyle.Dash), bounds);
+        }
         using (ctx.PushTransform(Matrix.CreateScale(CamScale, CamScale) * Matrix.CreateTranslation(CamX, CamY)))
         {
             for (int i = 0; i < Shapes.Count; i++)
             {
-                var brush = OpBrushes[(int)Shapes[i].Operation];
+                if (i == HoverShape)
+                    ctx.DrawGeometry(null,new Pen(_theme.Editor.SnapHighlight, 3 / CamScale),_paths[i]);
+                if (Shapes[i].Hidden) continue;
+                var brush = _theme.Editor.Operations[(int)Shapes[i].Operation];
                 bool active = i == _active;
                 IBrush? fill = active && brush is ISolidColorBrush color ? new SolidColorBrush(color.Color, 0.1) : null;
                 ctx.DrawGeometry(fill, new Pen(brush, (active ? 1.5 : 1) / CamScale, active ? null : DashStyle.Dash), _paths[i]);
             }
             if (_draft.Count > 0)
             {
-                var hover = Tool == CutoutTool.Pen && !_alt && _pointDrag is null ? _hover : null;
-                ctx.DrawGeometry(null, new Pen(OpBrushes[(int)_draftOp], 1.5 / CamScale), Path(_draft, false, hover));
+                // Hover only highlights the closure target. The open path ends at its last anchor.
+                if (!ReferenceEquals(_drawnDraft, _draft))
+                {
+                    _draftGeometry = Path(_draft, false);
+                    _drawnDraft = _draft;
+                }
+                ctx.DrawGeometry(null, new Pen(_theme.Editor.Operations[(int)Operation], 1.5 / CamScale), _draftGeometry!);
+            }
+            else
+            {
+                _draftGeometry = null;
+                _drawnDraft = null;
             }
         }
 
         if (_draft.Count > 0)
         {
-            DrawAnchors(ctx, _draft, _draftOp, _active < 0 ? _selectedAnchor : -1, Tool == CutoutTool.Select || _alt);
+            DrawAnchors(ctx, _draft, Operation, _active < 0 ? _selectedAnchor : -1,
+                EditingPoints, showLast: Tool == CutoutTool.Pen);
             var first = Screen(_draft[0].X, _draft[0].Y);
-            var brush = OpBrushes[(int)_draftOp];
+            var brush = _theme.Editor.Operations[(int)Operation];
             ctx.DrawEllipse(brush, null, first, 3, 3);
-            if (CanClose && !_alt && _hover is { } hover && Distance(first, Screen(hover.X, hover.Y)) <= 14)
+            if (Tool == CutoutTool.Pen && CanClose && !EditingPoints && _pointDrag == null &&
+                _hover is { } hover && Distance(first, Screen(hover.X, hover.Y)) <= 14 && LastHandleAt(hover) == null)
                 ctx.DrawEllipse(null, new Pen(brush, 2), first, 8, 8);
         }
-        if (_active >= 0 && (Tool == CutoutTool.Select || Tool == CutoutTool.Pen && _alt))
+        if (EditingPoints && Editable(_active))
             DrawAnchors(ctx, Shapes[_active].Points, Shapes[_active].Operation, _selectedAnchor, true);
         if (IsTransforming) DrawTransform(ctx);
         if (ShowRulers) DrawRulers(ctx);
-        foreach (var snap in _snaps) DrawGuide(ctx, snap, Gold);
+        foreach (var snap in _snaps) DrawGuide(ctx, snap, _theme.Editor.SnapHighlight);
     }
 
-    private static StreamGeometry Path(IReadOnlyList<MaskAnchor> points, bool closed, Point? hover = null)
+    private static StreamGeometry Path(IReadOnlyList<MaskAnchor> points, bool closed)
     {
         var path = new StreamGeometry();
         if (points.Count == 0) return path;
         using var context = path.Open();
-        context.BeginFigure(new(points[0].X, points[0].Y), closed);
-        for (int i = 1; i < points.Count + (closed ? 1 : 0); i++)
+        var first = points[0];
+        var last = first;
+        context.BeginFigure(new(first.X, first.Y), closed);
+        for (int i = 1; i < points.Count; i++)
         {
-            var a = points[i - 1];
-            var b = points[i % points.Count];
-            context.CubicBezierTo(new(a.OutX, a.OutY), new(b.InX, b.InY), new(b.X, b.Y));
+            var next = points[i];
+            context.CubicBezierTo(new(last.OutX, last.OutY), new(next.InX, next.InY), new(next.X, next.Y));
+            last = next;
         }
-        if (hover is { } cursor)
-        {
-            var last = points[^1];
-            context.CubicBezierTo(new(last.OutX, last.OutY), cursor, cursor);
-        }
+        if (closed)
+            context.CubicBezierTo(new(last.OutX, last.OutY), new(first.InX, first.InY), new(first.X, first.Y));
         context.EndFigure(closed);
         return path;
     }
 
     private void DrawAnchors(DrawingContext ctx, IReadOnlyList<MaskAnchor> points, PortraitMaskOperation operation,
-        int selected, bool handles)
+        int selected, bool handles, bool showLast = false)
     {
-        var pen = new Pen(OpBrushes[(int)operation], 1.3);
-        var handlePen = new Pen(Handle);
+        var pen = new Pen(_theme.Editor.Operations[(int)operation], 1.3);
+        var handlePen = new Pen(_theme.Editor.AnchorHandle);
         for (int i = 0; i < points.Count; i++)
         {
             var a = points[i];
             var p = Screen(a.X, a.Y);
-            if (handles)
+            if (handles || showLast && i == points.Count - 1)
             {
                 DrawHandle(Screen(a.InX, a.InY));
                 DrawHandle(Screen(a.OutX, a.OutY));
@@ -512,22 +635,22 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
     private void DrawTransform(DrawingContext ctx)
     {
         var rect = SourceRect;
-        var pen = new Pen(Cyan, 1.2);
+        var pen = new Pen(_theme.Editor.StudioGuide, 1.2);
         for (int i = 0; i < Handles.Length; i++)
         {
             var a = BoxPoint(rect, Handles[i]);
             var b = BoxPoint(rect, Handles[(i + 1) % Handles.Length]);
-            ctx.DrawLine(pen, Screen(a.X, a.Y), Screen(b.X, b.Y));
+            _theme.Editor.DrawLine(ctx, pen, Screen(a.X, a.Y), Screen(b.X, b.Y));
         }
         foreach (var handle in Handles)
         {
             var a = BoxPoint(rect, handle);
             var p = Screen(a.X, a.Y);
-            ctx.DrawRectangle(Brushes.White, pen, new Rect(p.X - 4, p.Y - 4, 8, 8));
+            ctx.DrawRectangle(_theme.Editor.HandleFill, _theme.Editor.HandleEdge ?? pen, new Rect(p.X - 4, p.Y - 4, 8, 8));
         }
         var center = Screen(rect.MidX, rect.MidY);
-        ctx.DrawLine(pen, new(center.X - 6, center.Y), new(center.X + 6, center.Y));
-        ctx.DrawLine(pen, new(center.X, center.Y - 6), new(center.X, center.Y + 6));
+        _theme.Editor.DrawLine(ctx, pen, new(center.X - 6, center.Y), new(center.X + 6, center.Y));
+        _theme.Editor.DrawLine(ctx, pen, new(center.X, center.Y - 6), new(center.X, center.Y + 6));
     }
 
     private void DrawGuide(DrawingContext ctx, (bool Vertical, double Position) guide, IBrush brush)
@@ -536,18 +659,19 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
         if (guide.Vertical)
         {
             double x = Screen(guide.Position, 0).X;
-            ctx.DrawLine(pen, new(x, Ruler), new(x, Bounds.Height));
+            _theme.Editor.DrawLine(ctx, pen, new(x, Ruler), new(x, Bounds.Height));
         }
         else
         {
             double y = Screen(0, guide.Position).Y;
-            ctx.DrawLine(pen, new(Ruler, y), new(Bounds.Width, y));
+            _theme.Editor.DrawLine(ctx, pen, new(Ruler, y), new(Bounds.Width, y));
         }
     }
 
     private void DrawRulers(DrawingContext ctx)
     {
-        foreach (var guide in _guides) DrawGuide(ctx, guide, Cyan);
+        if (!GuideOptions.Hidden)
+            foreach (var guide in _guides) DrawGuide(ctx, (guide.Vertical, guide.Position), _theme.Editor.StudioGuide);
         ctx.FillRectangle(_theme.Panel, new Rect(0, 0, Bounds.Width, Ruler));
         ctx.FillRectangle(_theme.Panel, new Rect(0, 0, Ruler, Bounds.Height));
         double decade = Math.Pow(10, Math.Floor(Math.Log10(75 / CamScale)));
@@ -570,7 +694,7 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
                 else ctx.DrawLine(pen, new(Ruler - size, p), new(Ruler, p));
                 if (!label) continue;
                 var text = new FormattedText((i * tick).ToString("0"), System.Globalization.CultureInfo.CurrentCulture,
-                    FlowDirection.LeftToRight, Typeface.Default, 9, _theme.Text);
+                    FlowDirection.LeftToRight, Typeface.Default, UiTypography.StudioRulerSize, _theme.Text);
                 if (horizontal) ctx.DrawText(text, new(p + 2, 0));
                 else
                 {
@@ -581,12 +705,67 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
         }
     }
 
+    private bool Nudge(Vector delta)
+    {
+        if (_pointer is not null || Source is null || Tool == CutoutTool.Hand) return false;
+        if (Tool == CutoutTool.Move)
+        {
+            var zero = placement(new(Transform.Scale, 0, 0));
+            var unit = placement(new(Transform.Scale, 100, 100));
+            if (zero.MidX == unit.MidX || zero.MidY == unit.MidY) return false;
+            SetTransform(Transform with
+            {
+                X = Transform.X + (float)(delta.X * 100 / (unit.MidX - zero.MidX)),
+                Y = Transform.Y + (float)(delta.Y * 100 / (unit.MidY - zero.MidY))
+            });
+            return true;
+        }
+        if (_selectedAnchor < 0 || !CanEditSelection) return false;
+        var point = _active < 0 ? _draft[_selectedAnchor] : Shapes[_active].Points[_selectedAnchor];
+        float dx = (float)delta.X, dy = (float)delta.Y;
+        Push();
+        ReplacePoint(_active, _selectedAnchor, new(point.X + dx, point.Y + dy,
+            point.InX + dx, point.InY + dy, point.OutX + dx, point.OutY + dy));
+        InvalidateVisual();
+        Changed?.Invoke();
+        return true;
+    }
+
     public bool HandleKeyDown(KeyEventArgs e)
     {
+        if (e.Key == Key.Q && e.KeyModifiers == KeyModifiers.None)
+        {
+            if (!_compare) { _compare = true; Repaint(); }
+            return true;
+        }
+        if (_compare && !e.KeyModifiers.HasFlag(KeyModifiers.Control)) return true;
+        if (e.Key == Key.Escape && SpecialPreview)
+        {
+            EndInput(cancel: true);
+            SetPreview(_editingPreview);
+            return true;
+        }
+        if (e.Key == Key.C && e.KeyModifiers == KeyModifiers.None) { ToggleCropFrame(); return true; }
+        if (IsCropping && e.Key is Key.Enter or Key.Escape)
+        {
+            if (_pointer != null) EndInput(cancel: e.Key == Key.Escape);
+            else ToggleCropFrame();
+            return true;
+        }
+        if ((SpecialPreview || IsCropping) && e.Key is Key.Delete or Key.Back or Key.Enter) return true;
+        var delta = CanvasInput.Nudge(e);
+        if (delta != default && (SpecialPreview || IsCropping)) return true;
+        if (delta != default) return Nudge(delta);
+        if (e.Key == Key.Escape && (_guideDrag >= 0 || _pointDrag.HasValue || (_transformHandle.HasValue && !IsTransforming) || _pan))
+        {
+            EndInput(cancel: true);
+            return true;
+        }
         if (_pointer is not null && e.Key is Key.V or Key.P or Key.A or Key.H or Key.T
             or Key.Enter or Key.Escape or Key.Z or Key.Y or Key.Delete or Key.Back)
             EndInput();
         bool control = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        if (e.Key is Key.LeftCtrl or Key.RightCtrl) { _control = true; InvalidateVisual(); }
         if (control)
         {
             if (e.Key == Key.Z && !e.KeyModifiers.HasFlag(KeyModifiers.Shift)) { Undo(); return true; }
@@ -607,17 +786,13 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
             case Key.Escape:
                 EndInput();
                 if (IsTransforming) FinishTransform(false);
-                else
-                {
-                    _draft.Clear();
-                    _draftRedo.Clear();
-                    _selectedAnchor = -1;
-                    InvalidateVisual();
-                    Changed?.Invoke();
-                }
+                else DiscardDraft();
                 break;
             case Key.Delete:
-            case Key.Back: DeleteAnchor(); break;
+            case Key.Back:
+                if (IsCropping || IsTransforming || !CanEditSelection) return false;
+                DeleteAnchor();
+                break;
             case Key.Space: _space = true; UpdateCursor(); break;
             case Key.LeftAlt:
             case Key.RightAlt: _alt = true; InvalidateVisual(); break;
@@ -628,8 +803,10 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
 
     public bool HandleKeyUp(KeyEventArgs e)
     {
+        if (e.Key == Key.Q) { _compare = false; Repaint(); return true; }
         if (e.Key == Key.Space) { _space = false; UpdateCursor(); return true; }
         if (e.Key == Key.T) { _transformKeyDown = false; return true; }
+        if (e.Key is Key.LeftCtrl or Key.RightCtrl) { _control = false; InvalidateVisual(); return false; }
         if (e.Key is not (Key.LeftAlt or Key.RightAlt)) return false;
         _alt = false;
         InvalidateVisual();
@@ -638,37 +815,51 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
 
     public void Deactivate()
     {
-        _space = _alt = _transformKeyDown = false;
-        EndInput();
+        _wheel.Stop();
+        EndSliderEdit();
+        if (_compare) { _compare = false; Repaint(); }
+        _space = _alt = _control = _transformKeyDown = false;
+        EndInput(cancel: true);
         UpdateCursor();
         InvalidateVisual();
     }
 
-    private void UpdateCursor() => Cursor = _space || _pan || Tool is CutoutTool.Move or CutoutTool.Hand
-        ? new Cursor(StandardCursorType.Hand) : new Cursor(StandardCursorType.Cross);
+    private void UpdateCursor() => Cursor = new Cursor(_space || _pan ? StandardCursorType.Hand :
+        SpecialPreview && Preview == CutoutPreview.Split ? StandardCursorType.SizeWestEast :
+        IsCropping ? StandardCursorType.Cross : SpecialPreview || Tool == CutoutTool.Hand ? StandardCursorType.Hand :
+        Tool == CutoutTool.Move ? StandardCursorType.SizeAll : StandardCursorType.Cross);
 
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
         base.OnPointerWheelChanged(e);
-        if (Source is null) return;
+        if (Source is null || e.Handled || _disposed) return;
+        e.Handled = true;
+        if (_pointer != null || e.Delta == default) return;
         var p = e.GetPosition(this);
         if (e.KeyModifiers.HasFlag(KeyModifiers.Alt))
         {
+            var scale = _wheel.CanvasScale(CamScale, e.Delta.Y, .04, 32, factor: 1.18);
+            if (scale == CamScale) return;
             var anchor = ToDoc(p);
-            CamScale = Math.Clamp(CamScale * Math.Pow(1.18, e.Delta.Y), 0.04, 32);
-            CamX = p.X - anchor.X * CamScale;
-            CamY = p.Y - anchor.Y * CamScale;
+            CamScale = scale;
+            MoveTo(new Vector(p.X - anchor.X * scale, p.Y - anchor.Y * scale));
         }
-        else if ((e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Shift)) != 0)
-            CamX += (e.Delta.X == 0 ? e.Delta.Y : e.Delta.X) * 48;
         else
         {
-            CamX += e.Delta.X * 48;
-            CamY += e.Delta.Y * 48;
+            var delta = e.Delta;
+            if ((e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Shift)) != 0)
+                delta = new Vector(delta.X == 0 ? delta.Y : delta.X, 0);
+            _wheel.Move(this, new Vector(CamX, CamY), delta * 48, (pos, _) => MoveTo(pos), WheelMotion.Direct(e));
         }
-        _hover = ToDoc(p);
-        CameraUpdated();
-        e.Handled = true;
+
+        void MoveTo(Vector pos)
+        {
+            _fit = _autoFit = false;
+            CamX = pos.X;
+            CamY = pos.Y;
+            if (IsPointerOver) _hover = ToDoc(p);
+            CameraUpdated();
+        }
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -678,9 +869,13 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
         var position = e.GetPosition(this);
         var input = e.GetCurrentPoint(this).Properties;
         _alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
-        if (input.IsRightButtonPressed && _draft.Count > 0)
+        _control = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        if (_compare) return;
+        if (input.IsRightButtonPressed)
         {
-            PopDraft();
+            if (!IsCropping && !SpecialPreview && Tool == CutoutTool.Pen && HasDraft && !e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+                PopDraft();
+            else MenuRequested?.Invoke();
             e.Handled = true;
             return;
         }
@@ -688,21 +883,50 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
         Focus();
         _press = ToDoc(position);
         _hover = _press;
-        if (input.IsMiddleButtonPressed || _space)
+        if (input.IsMiddleButtonPressed || _space || SpecialPreview && Preview == CutoutPreview.Mask)
             BeginPan(position);
-        else if (ShowRulers && TryGuide(position, e.ClickCount))
+        else if (SpecialPreview && Preview == CutoutPreview.Split)
+        {
+            _splitting = true;
+            MoveDivider(position);
+        }
+        else if (IsCropping)
+        {
+            var p = InSource(_press);
+            var b = Crop ?? Whole;
+            if (e.ClickCount == 2 && p.X >= b.Left && p.X <= b.Right && p.Y >= b.Top && p.Y <= b.Bottom)
+            {
+                ToggleCropFrame();
+                e.Handled = true;
+                return;
+            }
+            if (!BeginCrop(position)) return;
+        }
+        else if (Tool == CutoutTool.Hand) BeginPan(position);
+        else if (ShowRulers && !GuideOptions.Locked && !e.KeyModifiers.HasFlag(KeyModifiers.Control)
+            && !PriorityTarget(_press) && TryGuide(position, e.ClickCount))
         {
             if (_guideDrag < 0) { e.Handled = true; return; }
         }
-        else if (Tool == CutoutTool.Hand || Tool == CutoutTool.Move && !IsTransforming)
-            BeginPan(position);
         else if (IsTransforming)
         {
             if (!BeginTransformDrag(_press)) return;
         }
-        else if (Tool == CutoutTool.Select || Tool == CutoutTool.Pen && _alt)
+        else if (Tool == CutoutTool.Move)
+        {
+            _gestureBackup = Capture();
+            _transformStart = Transform;
+            _transformHandle = default(Point);
+        }
+        else if (EditingPoints)
         {
             if (!BeginPointEdit(_press, e.ClickCount)) { e.Handled = true; return; }
+            _retractOnClick = Tool == CutoutTool.Pen && _alt && !_control &&
+                _pointDrag is { Shape: -1, Part: 0 } hit && hit.Anchor == _draft.Count - 1;
+        }
+        else if (Tool == CutoutTool.Pen && LastHandleAt(_press) is { } handle)
+        {
+            BeginPointDrag(-1, handle, _draft[handle.Index]);
         }
         else if (Tool == CutoutTool.Pen)
         {
@@ -714,11 +938,10 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
                 return;
             }
             if (!onStage || e.ClickCount > 1) return;
-            if (_draft.Count == 0) _draftOp = Operation;
+            _gestureBackup = Capture();
             float x = (float)_press.X, y = (float)_press.Y;
             var anchor = new MaskAnchor(x, y, x, y, x, y);
-            _draftRedo.Clear();
-            _draft.Add(anchor);
+            _draft = _draft.Add(anchor);
             _active = -1;
             _selectedAnchor = _draft.Count - 1;
             _pointDrag = (-1, _selectedAnchor, 3, anchor);
@@ -742,74 +965,92 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
 
     private bool TryGuide(Point screen, int clickCount)
     {
-        int hit = _guides.FindLastIndex(g => g.Vertical
+        int hit = GuideOptions.Hidden ? -1 : _guides.FindLastIndex(g => g.Vertical
             ? Math.Abs(Screen(g.Position, 0).X - screen.X) <= 5
             : Math.Abs(Screen(0, g.Position).Y - screen.Y) <= 5);
-        if (hit >= 0 && clickCount > 1)
+        bool fromRuler = screen.X < Ruler || screen.Y < Ruler;
+        if (!fromRuler && hit < 0) return false;
+        if (screen.X < Ruler && screen.Y < Ruler) return true;
+        FinishTransform(true);
+        if (!fromRuler && clickCount > 1)
         {
-            _guides.RemoveAt(hit);
+            Push();
+            _guides = _guides.RemoveAt(hit);
             Changed?.Invoke();
             InvalidateVisual();
             return true;
         }
-        if (screen.X < Ruler || screen.Y < Ruler)
+        _gestureBackup = Capture();
+        if (fromRuler)
         {
-            if (screen.X < Ruler && screen.Y < Ruler) return true;
             bool vertical = screen.X < Ruler;
-            _guides.Add((vertical, vertical ? _press.X : _press.Y));
+            _guides = _guides.Add(new(vertical, vertical ? _press.X : _press.Y));
             hit = _guides.Count - 1;
-            Changed?.Invoke();
         }
-        if (hit < 0) return false;
         _guideDrag = hit;
         return true;
+    }
+
+    private (int Index, int Part)? LastHandleAt(Point pt)
+    {
+        if (!HasDraft || CanClose && Distance(pt, new(_draft[0].X, _draft[0].Y)) <= 7 / CamScale) return null;
+        var hit = HitPoints(_draft, pt, start: _draft.Count - 1);
+        return hit is { Part: 1 or 2 } ? hit : null;
+    }
+
+    private void BeginPointDrag(int shape, (int Index, int Part) hit, MaskAnchor original)
+    {
+        _active = shape;
+        _selectedAnchor = hit.Index;
+        _pointDrag = (shape, hit.Index, hit.Part, original);
+        _gestureBackup = Capture();
+        Changed?.Invoke();
     }
 
     private bool BeginPointEdit(Point pt, int clickCount)
     {
         if (HitPoints(_draft, pt) is { } draft) return SelectPoint(-1, draft);
-        if (_active >= 0 && HitPoints(Shapes[_active].Points, pt) is { } active)
+        if (_active >= 0 && Editable(_active) && HitPoints(Shapes[_active].Points, pt) is { } active)
             return SelectPoint(_active, active);
-        if (Tool == CutoutTool.Select)
+        if (Tool == CutoutTool.Select || _control)
         {
             for (int i = Shapes.Count - 1; i >= 0; i--)
             {
+                if (!Editable(i)) continue;
                 if (HitPoints(Shapes[i].Points, pt, false) is { } anchor) return SelectPoint(i, anchor);
-                if (_paths[i].StrokeContains(new Pen(Brushes.White, 14 / CamScale), pt))
+                if (Tool == CutoutTool.Select && _paths[i].StrokeContains(new Pen(Brushes.White, 14 / CamScale), pt))
                 {
                     SelectShape(i);
                     return false;
                 }
             }
-            SelectShape(-1);
+            if (Tool == CutoutTool.Select) SelectShape(-1);
         }
         return false;
 
         bool SelectPoint(int shape, (int Index, int Part) hit)
         {
-            _active = shape;
-            _selectedAnchor = hit.Index;
             var points = shape < 0 ? _draft : Shapes[shape].Points;
-            if (clickCount > 1 && hit.Part == 0)
+            if (clickCount > 1 && hit.Part == 0 && Tool == CutoutTool.Select)
             {
-                if (shape >= 0) Push();
+                _active = shape;
+                _selectedAnchor = hit.Index;
+                Push();
                 ReplacePoint(shape, hit.Index, CutoutGeometry.ToggleAnchorSmooth(points, hit.Index));
                 Changed?.Invoke();
                 InvalidateVisual();
                 return false;
             }
-            _pointDrag = (shape, hit.Index, hit.Part, points[hit.Index]);
-            _gestureBackup = shape >= 0 ? Capture() : null;
-            Changed?.Invoke();
+            BeginPointDrag(shape, hit, points[hit.Index]);
             return true;
         }
     }
 
-    private (int Index, int Part)? HitPoints(IReadOnlyList<MaskAnchor> points, Point pt, bool handles = true)
+    private (int Index, int Part)? HitPoints(IReadOnlyList<MaskAnchor> points, Point pt, bool handles = true, int start = 0)
     {
         double best = 7 / CamScale;
         (int, int)? hit = null;
-        for (int i = 0; i < points.Count; i++)
+        for (int i = start; i < points.Count; i++)
         {
             var a = points[i];
             Check(i, 0, a.X, a.Y);
@@ -860,21 +1101,31 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
         var doc = ToDoc(p);
         _hover = doc;
         _alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
+        _control = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        if (_splitting) { MoveDivider(p); return; }
         if (_pan)
         {
+            _fit = _autoFit = false;
             CamX = _cameraStart.X + p.X - _press.X;
             CamY = _cameraStart.Y + p.Y - _press.Y;
             _hover = ToDoc(p);
             CameraUpdated();
         }
+        else if (_cropHandle is { } grip) DragCrop(doc, grip);
         else if (_guideDrag >= 0)
         {
             var guide = _guides[_guideDrag];
-            _guides[_guideDrag] = (guide.Vertical, guide.Vertical ? doc.X : doc.Y);
+            _guides = _guides.SetItem(_guideDrag, new(guide.Vertical, guide.Vertical ? doc.X : doc.Y));
         }
-        else if (_transformHandle is { } handle) DragTransform(doc, handle);
+        else if (_transformHandle is { } handle) DragTransform(doc, handle, e.KeyModifiers.HasFlag(KeyModifiers.Control));
         else if (_pointDrag is { } drag)
         {
+            // Small pointer jitter must not turn an intended corner or Alt-click into a drag.
+            if (_retractOnClick || drag.Part == 3 && _draft[drag.Anchor] == drag.Original)
+            {
+                if (Distance(doc, _press) * CamScale < PenDragThreshold) return;
+                _retractOnClick = false;
+            }
             var o = drag.Original;
             var delta = doc - _press;
             bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
@@ -905,8 +1156,7 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
     {
         if (shapeIndex < 0)
         {
-            if (_draft[anchorIndex] != anchor) _draftRedo.Clear();
-            _draft[anchorIndex] = anchor;
+            _draft = _draft.SetItem(anchorIndex, anchor);
             return;
         }
         var shape = Shapes[shapeIndex];
@@ -919,7 +1169,7 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
         Repaint();
     }
 
-    private void DragTransform(Point pt, Point handle)
+    private void DragTransform(Point pt, Point handle, bool bypass)
     {
         _snaps.Clear();
         var rect = placement(_transformStart);
@@ -931,8 +1181,8 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
             cx += delta.X;
             cy += delta.Y;
             var corners = Handles.Select(h => BoxPoint(rect, h)).ToArray();
-            cx += Snap(true, corners.Min(p => p.X) + delta.X, cx, corners.Max(p => p.X) + delta.X);
-            cy += Snap(false, corners.Min(p => p.Y) + delta.Y, cy, corners.Max(p => p.Y) + delta.Y);
+            cx += Snap(true, bypass, cx, corners.Min(p => p.X) + delta.X, corners.Max(p => p.X) + delta.X);
+            cy += Snap(false, bypass, cy, corners.Min(p => p.Y) + delta.Y, corners.Max(p => p.Y) + delta.Y);
         }
         else
         {
@@ -940,12 +1190,14 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
             var grip = BoxPoint(rect, handle);
             double vx = grip.X - origin.X, vy = grip.Y - origin.Y;
             double factor = 1 + (delta.X * vx + delta.Y * vy) / (vx * vx + vy * vy);
-            double sx = Snap(true, origin.X + factor * vx);
-            double sy = Snap(false, origin.Y + factor * vy);
-            if (Math.Abs(vx) > 0.001 && sx != 0 && (sy == 0 || Math.Abs(vy) <= 0.001 || Math.Abs(sx / vx) <= Math.Abs(sy / vy)))
-                factor += sx / vx;
-            else if (Math.Abs(vy) > 0.001 && sy != 0) factor += sy / vy;
-            scale = Math.Clamp((float)(scale * factor), 0.2f, 4f);
+            var x = Snapping.Find(true, docW, CamScale, ShowRulers && !GuideOptions.Hidden, _guides, bypass, origin.X + factor * vx);
+            var y = Snapping.Find(false, docH, CamScale, ShowRulers && !GuideOptions.Hidden, _guides, bypass, origin.Y + factor * vy);
+            var snap = CanvasSnapSettings.Scale(factor, CutoutTransform.MinScale / scale, CutoutTransform.MaxScale / scale,
+                vx, vy, CamScale, CamScale, x, y);
+            factor = snap.Factor;
+            if (snap.Vertical is { } vertical) _snaps.Add((true, vertical));
+            if (snap.Horizontal is { } horizontal) _snaps.Add((false, horizontal));
+            scale = Math.Clamp((float)(scale * factor), CutoutTransform.MinScale, CutoutTransform.MaxScale);
             factor = scale / _transformStart.Scale;
             _snaps.RemoveAll(s => Math.Abs(s.Position - (s.Vertical ? origin.X + factor * vx : origin.Y + factor * vy)) > 0.01);
             cx = origin.X + (cx - origin.X) * factor;
@@ -954,6 +1206,7 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
 
         var zero = placement(new(scale, 0, 0));
         var unit = placement(new(scale, 100, 100));
+        if (unit.MidX == zero.MidX || unit.MidY == zero.MidY) return;
         var next = new CutoutTransform(scale, (float)((cx - zero.MidX) * 100 / (unit.MidX - zero.MidX)),
             (float)((cy - zero.MidY) * 100 / (unit.MidY - zero.MidY)));
         if (next == Transform) return;
@@ -961,39 +1214,28 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
         Repaint();
     }
 
-    private double Snap(bool vertical, params double[] values)
+    private double Snap(bool vertical, bool bypass, params double[] values)
     {
-        double best = 7 / CamScale;
-        double delta = 0;
-        double? matched = null;
-        Compare(vertical ? docW / 2.0 : docH / 2.0);
-        foreach (var guide in _guides)
-            if (guide.Vertical == vertical) Compare(guide.Position);
-        if (matched is { } position) _snaps.Add((vertical, position));
-        return delta;
-
-        void Compare(double position)
-        {
-            foreach (double value in values)
-            {
-                var offset = position - value;
-                if (Math.Abs(offset) >= best) continue;
-                best = Math.Abs(offset);
-                delta = offset;
-                matched = position;
-            }
-        }
+        var match = Snapping.Find(vertical, vertical ? docW : docH, CamScale, ShowRulers && !GuideOptions.Hidden, _guides, bypass, values);
+        if (match.Target is { } position) _snaps.Add((vertical, position));
+        return match.Delta;
     }
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
         if (_pointer != e.Pointer) return;
+        if (_retractOnClick && _pointDrag is { } drag && Distance(ToDoc(e.GetPosition(this)), _press) * CamScale < PenDragThreshold)
+        {
+            // Only retract the outgoing tangent. The segment leading into this point stays intact.
+            var a = drag.Original;
+            ReplacePoint(-1, drag.Anchor, a with { OutX = a.X, OutY = a.Y });
+        }
         if (_guideDrag >= 0)
         {
             var p = e.GetPosition(this);
             if (p.X < Ruler || p.Y < Ruler || !new Rect(Bounds.Size).Contains(p))
-                _guides.RemoveAt(_guideDrag);
+                _guides = _guides.RemoveAt(_guideDrag);
         }
         EndInput();
         e.Handled = true;
@@ -1002,7 +1244,7 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         base.OnPointerCaptureLost(e);
-        if (_pointer == e.Pointer) EndInput();
+        if (_pointer == e.Pointer) EndInput(cancel: true);
     }
 
     protected override void OnPointerExited(PointerEventArgs e)
@@ -1011,17 +1253,49 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
         if (_pointer is null) { _hover = null; InvalidateVisual(); }
     }
 
-    private void EndInput()
+    private void EndInput(bool cancel = false)
     {
+        _splitting = false;
         var pointer = _pointer;
         _pointer = null;
-        if (_gestureBackup is { } backup && _pointDrag is { Shape: >= 0 } drag
-            && !ReferenceEquals(backup.Shapes[drag.Shape], Shapes[drag.Shape])) Push(backup);
+        if (cancel && _pan)
+        {
+            CamX = _cameraStart.X;
+            CamY = _cameraStart.Y;
+            CameraUpdated();
+        }
+        if (_gestureBackup is { } backup)
+        {
+            if (_cropHandle.HasValue)
+            {
+                if (cancel) { Crop = backup.Crop; Repaint(); }
+                else if (Crop != backup.Crop) Push(backup);
+            }
+            else if (_guideDrag >= 0)
+            {
+                if (cancel || backup.Guides.SequenceEqual(_guides)) _guides = backup.Guides;
+                else Push(backup);
+            }
+            else if (_transformHandle.HasValue && backup.Transform != Transform)
+            {
+                if (cancel) { Transform = backup.Transform; Repaint(); }
+                else Push(backup);
+            }
+            else if (_pointDrag is { } drag)
+            {
+                if (cancel) Restore(backup);
+                else if (drag.Part == 3 || (drag.Shape < 0
+                    ? backup.Draft[drag.Anchor] != _draft[drag.Anchor]
+                    : !ReferenceEquals(backup.Shapes[drag.Shape], Shapes[drag.Shape]))) Push(backup);
+            }
+        }
         _gestureBackup = null;
         _pointDrag = null;
+        _retractOnClick = false;
         _transformHandle = null;
         _guideDrag = -1;
         _snaps.Clear();
+        _cropHandle = null;
         _pan = false;
         pointer?.Capture(null);
         UpdateCursor();
@@ -1029,10 +1303,17 @@ internal sealed class CutoutCanvasControl(int docW, int docH, Func<CutoutTransfo
         Changed?.Invoke();
     }
 
+    private bool _disposed;
     public void Dispose()
     {
+        _wheel.Stop();
+        _disposed = true;
+        ReleaseDetail();
+        _loadOriginal = null;
         foreach (var mip in _mips) mip.Dispose();
         _mips.Clear();
+        _miniature?.Dispose();
+        _miniature = null;
         _alpha?.Dispose();
         _composite?.Dispose();
         ReferenceUnderlay?.Dispose();
